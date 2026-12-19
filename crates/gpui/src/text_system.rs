@@ -17,8 +17,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Bounds, DevicePixels, Hsla, Pixels, PlatformTextSystem, Point, Result, SharedString, Size,
-    TextRenderingMode, px,
+    Bounds, DevicePixels, FontData, Hsla, Pixels, PlatformTextSystem, Point, Result, SharedString,
+    Size, TextRenderingMode, px,
 };
 use anyhow::Context as _;
 use core::fmt;
@@ -705,6 +705,11 @@ impl TextSystem {
     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
         self.platform_text_system
             .rasterize_glyph(params, raster_bounds)
+    }
+
+    /// The font file of a resolved face, for drawing its outlines.
+    pub(crate) fn font_data(&self, font_id: FontId) -> Option<FontData> {
+        self.platform_text_system.font_data(font_id)
     }
 
     /// Returns the dilation level to use for a glyph painted in the given color.
@@ -1609,6 +1614,7 @@ pub(crate) mod font_resolution_tests {
         pub(crate) raster_bounds_calls: AtomicUsize,
         pub(crate) rasterize_calls: AtomicUsize,
         returned_font_id: AtomicUsize,
+        font_data: Option<FontData>,
     }
 
     impl CountingTextSystem {
@@ -1619,6 +1625,15 @@ pub(crate) mod font_resolution_tests {
                 raster_bounds_calls: AtomicUsize::new(0),
                 rasterize_calls: AtomicUsize::new(0),
                 returned_font_id: AtomicUsize::new(initial_font_id),
+                font_data: None,
+            }
+        }
+
+        /// Gives every font this file, so its glyphs have real outlines.
+        pub(crate) fn with_font_data(self, font_data: FontData) -> Self {
+            Self {
+                font_data: Some(font_data),
+                ..self
             }
         }
     }
@@ -1634,6 +1649,9 @@ pub(crate) mod font_resolution_tests {
         fn font_id(&self, _descriptor: &Font) -> Result<FontId> {
             self.font_id_calls.fetch_add(1, Ordering::SeqCst);
             Ok(FontId(self.returned_font_id.load(Ordering::SeqCst)))
+        }
+        fn font_data(&self, _font_id: FontId) -> Option<FontData> {
+            self.font_data.clone()
         }
         fn font_metrics(&self, font_id: FontId) -> FontMetrics {
             self.font_metrics_calls.fetch_add(1, Ordering::SeqCst);

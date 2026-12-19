@@ -73,10 +73,10 @@ use crate::{
     Action, ActionBuildError, ActivityGuard, AnyView, AnyWindowHandle, AppContext,
     AppLifecyclePhase, Asset, AssetSource, BackgroundExecutor, Bounds, ClipboardItem,
     ClipboardKind, ClipboardReadError, DispatchPhase, DisplayChanges, DisplayEvent, DisplayId,
-    EventEmitter, FocusHandle, FocusId, ForegroundExecutor, Global, KeyBinding, KeyContext, Keymap,
-    Keystroke, LayoutId, Menu, MenuItem, MissingGlyph, PathPromptOptions, Pixels, Platform,
-    PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, Point, PowerMode, Priority,
-    PromptButton, PromptHandle, PromptLevel, Render, RenderImage, RenderablePromptHandle,
+    EventEmitter, FocusHandle, FocusId, ForegroundExecutor, Global, GlyphRendering, KeyBinding,
+    KeyContext, Keymap, Keystroke, LayoutId, Menu, MenuItem, MissingGlyph, PathPromptOptions,
+    Pixels, Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, Point,
+    PowerMode, Priority, PromptButton, PromptHandle, PromptLevel, Render, RenderImage, RenderablePromptHandle,
     Reservation, SharedString, Subscription, SvgRenderer, SystemNotification,
     SystemNotificationResponse, Task, TextRenderingMode, TextSystem, ThermalState, WeakFocusHandle,
     Window, WindowAppearance, WindowButtonLayout, WindowHandle, WindowId, WindowingRequest,
@@ -1021,6 +1021,7 @@ pub struct App {
     #[cfg(any(test, feature = "test-support", debug_assertions))]
     name: Option<&'static str>,
     pub(crate) text_rendering_mode: Rc<Cell<TextRenderingMode>>,
+    pub(crate) glyph_rendering: Rc<Cell<GlyphRendering>>,
 
     window_update_stack: Vec<WindowUpdateEntry>,
     pub(crate) cursor_hide_mode: CursorHideMode,
@@ -1088,6 +1089,7 @@ impl App {
                 platform: platform.clone(),
                 resources,
                 text_rendering_mode: Rc::new(Cell::new(TextRenderingMode::default())),
+                glyph_rendering: Rc::new(Cell::new(GlyphRendering::default())),
                 actions: Rc::new(ActionRegistry::default()),
                 pending_updates: 0,
                 drag: DragState::default(),
@@ -2043,6 +2045,20 @@ impl App {
     /// Returns the current text rendering mode for the application.
     pub fn text_rendering_mode(&self) -> TextRenderingMode {
         self.text_rendering_mode.get()
+    }
+
+    /// Sets how windows draw the glyphs of text, and redraws every window
+    /// when that changes.
+    pub fn set_glyph_rendering(&mut self, glyph_rendering: GlyphRendering) {
+        if self.glyph_rendering.replace(glyph_rendering) != glyph_rendering {
+            // Cached views would otherwise replay glyphs painted the old way.
+            self.refresh_windows();
+        }
+    }
+
+    /// Returns how windows draw the glyphs of text.
+    pub fn glyph_rendering(&self) -> GlyphRendering {
+        self.glyph_rendering.get()
     }
 
     /// Returns the operating system's power mode, or [`PowerMode::Unknown`]

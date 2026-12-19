@@ -3,8 +3,9 @@ use crate::{
     DrawOutcome, GpuSpecs, HeadlessAtlas, KeyDownEvent, Modifiers, NativeViewId, Pixels, Platform,
     PlatformAtlas, PlatformDisplay, PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler,
     PlatformWindow, Point, PromptButton, RequestFrameOptions, Scene, Size, TextInputConfiguration,
-    TextInputStateChange, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControlArea, WindowInsets, WindowParams, WindowVisibility, platform::test::TestPlatform,
+    TextInputStateChange, VectorGlyphAtlas, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowControlArea, WindowInsets, WindowParams, WindowVisibility,
+    platform::test::TestPlatform,
 };
 use gpui_util::ResultExt as _;
 use parking_lot::Mutex;
@@ -13,10 +14,16 @@ use std::{
     cell::Cell,
     path::PathBuf,
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 #[cfg(any(test, feature = "test-support"))]
 mod simulation;
+
+/// Test windows without a renderer can draw vector glyphs, so tests can opt
+/// into them with [`crate::App::set_glyph_rendering`]. The buffer grows only
+/// as glyphs arrive.
+const TEST_VECTOR_GLYPH_ATLAS_BYTES: u64 = 64 << 20;
 
 pub(super) struct TestWindowState {
     a11y_callbacks: Option<crate::A11yCallbacks>,
@@ -31,6 +38,7 @@ pub(super) struct TestWindowState {
     previewed_file: Option<(std::path::PathBuf, Vec<crate::KeybindingKeystroke>)>,
     platform: Weak<TestPlatform>,
     sprite_atlas: Rc<dyn PlatformAtlas>,
+    vector_glyph_atlas: Option<Arc<VectorGlyphAtlas>>,
     renderer: Option<Box<dyn PlatformHeadlessRenderer>>,
     should_close_handler: Option<Box<dyn FnMut() -> bool>>,
     close_callback: Option<Box<dyn FnOnce()>>,
@@ -159,6 +167,10 @@ impl TestWindow {
             platform,
             handle,
             sprite_atlas,
+            // Headless renderers can't draw vector glyphs yet.
+            vector_glyph_atlas: renderer
+                .is_none()
+                .then(|| Arc::new(VectorGlyphAtlas::new(TEST_VECTOR_GLYPH_ATLAS_BYTES))),
             renderer,
             title: params
                 .titlebar
@@ -750,6 +762,10 @@ impl PlatformWindow for TestWindow {
 
     fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
         self.0.lock().sprite_atlas.clone()
+    }
+
+    fn vector_glyph_atlas(&self) -> Option<Arc<VectorGlyphAtlas>> {
+        self.0.lock().vector_glyph_atlas.clone()
     }
 
     #[cfg(any(test, feature = "test-support"))]

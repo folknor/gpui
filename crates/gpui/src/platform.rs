@@ -1463,6 +1463,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn draw(&self, scene: &Scene) -> DrawOutcome;
     fn schedule_frame(&self) {}
     fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas>;
+    /// The atlas of glyph outlines, for windows whose renderer can draw
+    /// [`crate::GlyphRendering::Vector`] glyphs. The window paints sprites
+    /// where this is `None`. Asked for once, when the window is created.
+    fn vector_glyph_atlas(&self) -> Option<Arc<crate::VectorGlyphAtlas>> {
+        None
+    }
     fn is_subpixel_rendering_supported(&self) -> bool;
     fn gpu_specs(&self) -> Option<GpuSpecs>;
 
