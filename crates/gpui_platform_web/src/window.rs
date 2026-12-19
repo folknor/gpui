@@ -1026,6 +1026,15 @@ impl PlatformWindow for WebWindow {
         self.inner.state.borrow().renderer.sprite_atlas().clone()
     }
 
+    fn vector_glyph_atlas(&self) -> Option<Arc<gpui::VectorGlyphAtlas>> {
+        self.inner
+            .state
+            .borrow()
+            .renderer
+            .vector_glyph_atlas()
+            .cloned()
+    }
+
     fn is_subpixel_rendering_supported(&self) -> bool {
         self.inner
             .state

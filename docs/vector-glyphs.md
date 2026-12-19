@@ -6,27 +6,17 @@ how that fits into GPUI. The sluggrs side is in sluggrs's
 `notes/core-api-design.md`; what GPUI asked of it is in
 [sluggrs-integration.md](sluggrs-integration.md).
 
-## Status
-
-| Step | Needs from sluggrs | State |
-|---|---|---|
-| Switch, atlas, scene primitive, painting, per-frame lookup | core-2 | Done |
-| wgpu pipeline, atlas upload, instances | core-4 (64-byte instance with clip) | Not started |
-| Color glyphs in text runs | core-5 (unified COLR) | Not started |
-
-No real window offers a vector glyph atlas yet, so applications draw sprites
-whatever they ask for. Renderer-less test windows offer one, so the painting
-and scene logic is tested.
-
 ## Scope
 
-- Only the wgpu renderer (Linux and the web on WebGPU). Metal and DirectX
-  keep sprites.
-- Monochrome glyphs painted through `Window::paint_glyph`. Emoji painted
-  through `paint_emoji` stay on polychrome sprites. sluggrs resolves COLR
-  glyphs to color entries, which GPUI rasterizes until it can draw them.
+- The wgpu renderer: X11, Wayland and the web on WebGPU, plus the headless
+  renderer tests use. Metal and DirectX keep sprites.
+- Glyphs painted through `Window::paint_glyph`, monochrome and COLR color
+  glyphs alike. Emoji painted through `paint_emoji` stay on polychrome
+  sprites.
 - Grayscale and unhinted. Subpixel (LCD) rendering and hinting are sprite
   features.
+- Only text systems that implement `font_data` (cosmic-text) produce vector
+  glyphs; the web's Canvas text system doesn't, so web text stays sprites.
 
 ## The switch
 
@@ -51,10 +41,14 @@ The window asks once, at creation. `VectorGlyphAtlas` lives in GPUI core
 the window and the renderer can share it. Paint and draw run in turn on the
 foreground thread, so the lock is never contended.
 
-A wgpu window should return `Some` when the adapter can read storage buffers
-in the vertex and fragment stages. GPUI already computes the negation as
-`WgpuContext::uses_texture_instance_data`: a GL backend without
-`VERTEX_STORAGE | FRAGMENT_STORAGE`, which covers WebGL.
+`WgpuRenderer` creates the atlas when `WgpuContext::vector_glyph_atlas_bytes`
+returns a budget: the adapter has `VERTEX_STORAGE | FRAGMENT_STORAGE`
+(WebGL and some GL drivers don't), the device allows a storage buffer in each
+stage, and the budget is `min(max_buffer_size,
+max_storage_buffer_binding_size)`, capped at 128 MiB. The renderer keeps the
+atlas across device recovery, because the window holds it for its lifetime.
+X11, Wayland and web windows forward it, and so do test windows with a
+headless renderer (`PlatformHeadlessRenderer::vector_glyph_atlas`).
 
 Glyphs are keyed by GPUI's `FontId` and glyph id, at the face's default
 variation (GPUI's cosmic-text backend draws variable fonts at their default
@@ -94,7 +88,8 @@ culls a primitive by its bounds when it is inserted. A glyph with an outline
 becomes a `VectorGlyph` whose `outline_bounds` are the outline's bounding box
 at the glyph's size, placed at the unquantized baseline origin, and whose
 `bounds` are those grown by a device pixel for the antialiased edge. A glyph
-without one (no outline, a color glyph, an unavailable font, a full atlas)
+without one (no outline, a COLR graph sluggrs can't represent, an
+unavailable font, a full atlas)
 is painted as a sprite, as before.
 
 ### Lowering
@@ -119,34 +114,48 @@ parameters the primitive carries.
 - Replay clones the primitive from `paint_operations` like every other kind.
   Nothing records ranges into `vector_glyphs`.
 - Metal and DirectX have `unreachable!()` arms for vector glyph batches,
-  since their windows offer no atlas. So does wgpu until it can draw them.
+  since their windows offer no atlas.
 
-## Drawing (step 2)
+## Drawing
 
-The slug pipeline is created next to the sprite pipelines from sluggrs's WGSL
-and documented ABI:
+`crates/gpui_renderer_wgpu/src/vector_glyphs.rs` implements sluggrs's GPU
+ABI (`reference/core-api.md` in sluggrs):
 
-- triangle strip, 4 vertices, one `GlyphInstance` per glyph, built from
-  `outline_bounds`, `color`, `ppem`, `location` and the content mask as the
-  clip rect;
+- triangle strip, 4 vertices, one `GlyphInstance` per glyph in a vertex
+  buffer, built from `outline_bounds`, `color`, `ppem`, `location` and the
+  content mask as the clip rect;
 - group 0: sluggrs's `Params` uniform; group 1: the atlas storage buffer,
-  uploaded per sluggrs's allocation rules (track the allocation's layout
-  revision and uploaded prefix, reallocate on a revision change or growth,
-  otherwise upload only past the prefix), with a byte budget of
-  `min(max_buffer_size, max_storage_buffer_binding_size)`;
+  uploaded per sluggrs's allocation rules: the renderer tracks the
+  allocation's atlas id, layout revision and uploaded prefix, reallocates on
+  a new revision or growth, and otherwise uploads only past the prefix. After
+  a vector glyph batch the renderer binds GPUI's globals to group 0 again;
 - premultiplied blending, `PREMULTIPLIED_ALPHA_BLENDING`, whatever the
   surface alpha mode. GPUI's own pipelines switch to straight alpha for
   non-premultiplied surfaces; sluggrs always outputs premultiplied color.
   Transparent windows on a straight-alpha compositor may darken glyph edges
   slightly;
 - the sprite pipelines' depth state: `Greater`, no writes. Every non-quad
-  batch takes its depth from the viewport range the batch loop sets.
+  batch takes its depth from the viewport range the batch loop sets, so
+  instances carry depth 0.
 
-Colors go in as GPUI's sprite shader computes them (sRGB working space,
-`DECODE_PALETTE` off). When sluggrs core-4 adds the optional coverage
-correction, the renderer fills it from the `RenderingParameters` that feed
+Colors go in as GPUI's sprite shader computes them (`Rgba::from(Hsla)`, sRGB
+working space, `DECODE_PALETTE` off). `Params` sets `SMALL_SIZE_AA` and
+`COVERAGE_CONTRAST_GAMMA`, filled from the `RenderingParameters` that feed
 `GammaParams`, so vector and sprite text get the same contrast and gamma
 treatment.
+
+If a scene is presented after device recovery before the window draws again,
+the atlas has no GPU copy yet. The renderer skips the vector glyphs and asks
+for a redraw, which uploads the atlas.
+
+## Tests
+
+- `gpui`: the atlas (outlines, color programs, fallbacks, overflow, frame
+  sealing), the scene (draw orders, lowering to sprites), and windows
+  (painting, replay from cached views, switching).
+- `gpui_renderer_wgpu`: an app drawing text through the headless renderer,
+  compared with sprites (ink box and amount), and clipped red text (no paint
+  past the clip, every pixel a tint of red).
 
 ## Dependency
 

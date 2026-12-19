@@ -2561,6 +2561,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "profiling",
  "raw-window-handle",
+ "sluggrs",
  "smallvec",
  "swash",
  "unicode-bidi",

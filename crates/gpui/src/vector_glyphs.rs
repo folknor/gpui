@@ -12,9 +12,11 @@ pub enum GlyphRendering {
     /// Rasterize glyphs into the sprite atlas.
     #[default]
     Sprites,
-    /// Draw glyphs from their outlines, in windows whose renderer can. Other
-    /// windows keep sprites, and so does any glyph without a vector outline,
-    /// such as a bitmap glyph, or one the atlas has no room for.
+    /// Draw glyphs from their outlines, color glyphs included, in windows
+    /// whose renderer can. Other windows keep sprites, and so does any glyph
+    /// without a vector outline, such as a bitmap glyph or a color glyph
+    /// sluggrs can't represent, or one the atlas has no room for. Emoji
+    /// painted with [`crate::Window::paint_emoji`] stay sprites.
     ///
     /// Vector glyphs are always grayscale and unhinted.
     Vector,
@@ -54,6 +56,9 @@ enum FontRegistration {
 pub struct VectorGlyphLocation {
     /// The texel offset of the outline's header, as the sluggrs shader reads it.
     pub glyph_offset: u32,
+    /// The size of a color glyph's command program in packed atlas texels, or
+    /// zero for a monochrome glyph.
+    pub cmd_texels: u32,
 }
 
 /// A glyph the atlas holds an outline for.
@@ -133,13 +138,20 @@ impl VectorGlyphAtlas {
             Resolved::Mono(entry) => GlyphLookup::Vector(VectorGlyphOutline {
                 location: VectorGlyphLocation {
                     glyph_offset: entry.glyph_offset,
+                    cmd_texels: 0,
                 },
                 bounds: entry.bounds,
                 units_per_em: entry.units_per_em,
             }),
-            // Color outlines need the renderer's color program, which comes
-            // with sluggrs's unified COLR encoding.
-            Resolved::Color(_) => GlyphLookup::Raster,
+            // COLRv0 and COLRv1 glyphs alike, drawn by one command program.
+            Resolved::Color(entry) => GlyphLookup::Vector(VectorGlyphOutline {
+                location: VectorGlyphLocation {
+                    glyph_offset: entry.glyph_offset,
+                    cmd_texels: entry.cmd_texels,
+                },
+                bounds: entry.bounds,
+                units_per_em: entry.units_per_em,
+            }),
             Resolved::NotVector => GlyphLookup::Raster,
             // The atlas is full this frame. Compaction between frames may
             // make room, so the next fresh paint tries again.
@@ -232,6 +244,35 @@ mod tests {
         let [min_x, min_y, max_x, max_y] = outline.bounds;
         assert!(min_x < max_x && min_y < max_y);
         assert_eq!(outline.units_per_em, 1000.0);
+    }
+
+    #[test]
+    fn a_color_glyph_is_drawn_as_a_vector_command_program() {
+        const COLOR_FONT: &[u8] = include_bytes!("../test_fonts/GpuiTestColor.ttf");
+        let color_font = || {
+            Some(FontData {
+                data: Arc::new(COLOR_FONT),
+                index: 0,
+            })
+        };
+        let glyph_id =
+            GlyphId(sluggrs::outline::char_to_glyph_id(COLOR_FONT, 0, 'A').unwrap().into());
+        let atlas = VectorGlyphAtlas::new(64 << 20);
+        atlas.start_frame();
+        let GlyphLookup::Vector(outline) = atlas.lookup(
+            &outline_key(FontId(0), glyph_id).unwrap(),
+            FontId(0),
+            color_font,
+        ) else {
+            panic!("the COLRv0 'A' has a vector command program");
+        };
+        assert!(outline.location.cmd_texels > 0);
+
+        let mono_key = outline_key(FontId(1), glyph('A')).unwrap();
+        let GlyphLookup::Vector(mono) = atlas.lookup(&mono_key, FontId(1), ibm_plex) else {
+            panic!("'A' has an outline");
+        };
+        assert_eq!(mono.location.cmd_texels, 0);
     }
 
     #[test]
