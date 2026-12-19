@@ -98,6 +98,7 @@ seahash = "4.1"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 slotmap.workspace = true
+sluggrs.workspace = true
 smallvec.workspace = true
 stacksafe = { workspace = true, optional = true }
 strum.workspace = true

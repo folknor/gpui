@@ -54,7 +54,8 @@ use crate::{
     AnyWindowHandle, AppContext, AppLifecyclePhase, Arena, ArenaBox, Asset, AssetSource,
     BackgroundExecutor, Bounds, ClipboardItem, ClipboardReadError, CursorStyle, DispatchPhase,
     DisplayChanges, DisplayEvent, DisplayId, EventEmitter, ExternalDragPayload, FocusHandle,
-    FocusMap, ForegroundExecutor, Global, KeyBinding, KeyContext, Keymap, Keystroke, LayoutId,
+    FocusMap, ForegroundExecutor, Global, GlyphRendering, KeyBinding, KeyContext, Keymap,
+    Keystroke, LayoutId,
     Menu, MenuItem, MissingGlyph, OwnedMenu, PathPromptOptions, Pixels, Platform, PlatformDisplay,
     PlatformKeyboardLayout, PlatformKeyboardMapper, Point, PowerMode, Priority, PromptBuilder,
     PromptButton, PromptHandle, PromptLevel, Render, RenderImage, RenderablePromptHandle,
@@ -1053,6 +1054,7 @@ pub struct App {
     #[cfg(any(test, feature = "test-support", debug_assertions))]
     pub(crate) name: Option<&'static str>,
     pub(crate) text_rendering_mode: Rc<Cell<TextRenderingMode>>,
+    pub(crate) glyph_rendering: Rc<Cell<GlyphRendering>>,
 
     pub(crate) window_update_stack: Vec<WindowUpdateEntry>,
     pub(crate) mode: GpuiMode,
@@ -1113,6 +1115,7 @@ impl App {
                 platform: platform.clone(),
                 text_system,
                 text_rendering_mode: Rc::new(Cell::new(TextRenderingMode::default())),
+                glyph_rendering: Rc::new(Cell::new(GlyphRendering::default())),
                 mode: GpuiMode::Production,
                 actions: Rc::new(ActionRegistry::default()),
                 pending_updates: 0,
@@ -2110,6 +2113,20 @@ impl App {
     /// Returns the current text rendering mode for the application.
     pub fn text_rendering_mode(&self) -> TextRenderingMode {
         self.text_rendering_mode.get()
+    }
+
+    /// Sets how windows draw the glyphs of text, and redraws every window
+    /// when that changes.
+    pub fn set_glyph_rendering(&mut self, glyph_rendering: GlyphRendering) {
+        if self.glyph_rendering.replace(glyph_rendering) != glyph_rendering {
+            // Cached views would otherwise replay glyphs painted the old way.
+            self.refresh_windows();
+        }
+    }
+
+    /// Returns how windows draw the glyphs of text.
+    pub fn glyph_rendering(&self) -> GlyphRendering {
+        self.glyph_rendering.get()
     }
 
     /// Returns the operating system's power mode, or [`PowerMode::Unknown`]

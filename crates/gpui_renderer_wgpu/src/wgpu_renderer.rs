@@ -1534,6 +1534,9 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
+                    // No wgpu window offers a vector glyph atlas until this
+                    // renderer can draw from it, so none paints vector glyphs.
+                    PrimitiveBatch::VectorGlyphs(_) => unreachable!(),
                     PrimitiveBatch::SubpixelSprites { texture_id, range } => {
                         let resources = self.resources();
                         self.draw_sprites(

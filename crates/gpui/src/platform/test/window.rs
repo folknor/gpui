@@ -3,8 +3,9 @@ use crate::{
     HeadlessAtlas, KeyDownEvent, NativeViewId, Pixels, Platform, PlatformAtlas, PlatformDisplay,
     PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
     PromptButton, RequestFrameOptions, Scene, Size, TestDisplay, TestPlatform,
-    TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowInsets, WindowParams, WindowVisibility,
+    TextInputConfiguration, TextInputStateChange, VectorGlyphAtlas, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowInsets, WindowParams,
+    WindowVisibility,
 };
 use gpui_util::ResultExt as _;
 #[cfg(any(test, feature = "test-support"))]
@@ -18,6 +19,11 @@ use std::{
     sync::{self, Arc},
 };
 
+/// Test windows without a renderer can draw vector glyphs, so tests can opt
+/// into them with [`crate::App::set_glyph_rendering`]. The buffer grows only
+/// as glyphs arrive.
+const TEST_VECTOR_GLYPH_ATLAS_BYTES: u64 = 64 << 20;
+
 pub(crate) struct TestWindowState {
     a11y_callbacks: Option<crate::A11yCallbacks>,
     pub(crate) bounds: Bounds<Pixels>,
@@ -30,6 +36,7 @@ pub(crate) struct TestWindowState {
     platform: Weak<TestPlatform>,
     // TODO: Replace with `Rc`
     sprite_atlas: Arc<dyn PlatformAtlas>,
+    vector_glyph_atlas: Option<Arc<VectorGlyphAtlas>>,
     renderer: Option<Box<dyn PlatformHeadlessRenderer>>,
     pub(crate) should_close_handler: Option<Box<dyn FnMut() -> bool>>,
     close_callback: Option<Box<dyn FnOnce()>>,
@@ -126,6 +133,10 @@ impl TestWindow {
             platform,
             handle,
             sprite_atlas,
+            // Headless renderers can't draw vector glyphs yet.
+            vector_glyph_atlas: renderer
+                .is_none()
+                .then(|| Arc::new(VectorGlyphAtlas::new(TEST_VECTOR_GLYPH_ATLAS_BYTES))),
             renderer,
             title: Default::default(),
             edited: false,
@@ -721,6 +732,10 @@ impl PlatformWindow for TestWindow {
 
     fn sprite_atlas(&self) -> sync::Arc<dyn crate::PlatformAtlas> {
         self.0.lock().sprite_atlas.clone()
+    }
+
+    fn vector_glyph_atlas(&self) -> Option<sync::Arc<VectorGlyphAtlas>> {
+        self.0.lock().vector_glyph_atlas.clone()
     }
 
     #[cfg(any(test, feature = "test-support"))]

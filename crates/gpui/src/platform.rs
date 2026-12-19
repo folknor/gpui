@@ -1417,6 +1417,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn draw(&self, scene: &Scene);
     fn schedule_frame(&self) {}
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+    /// The atlas of glyph outlines, for windows whose renderer can draw
+    /// [`crate::GlyphRendering::Vector`] glyphs. The window paints sprites
+    /// where this is `None`. Asked for once, when the window is created.
+    fn vector_glyph_atlas(&self) -> Option<Arc<crate::VectorGlyphAtlas>> {
+        None
+    }
     fn is_subpixel_rendering_supported(&self) -> bool;
 
     // macOS specific methods
@@ -1667,6 +1673,18 @@ pub trait PlatformDispatcher: Send + Sync {
     }
 }
 
+/// A font file and the index of the selected face within it.
+//
+// Ported from upstream GPUI after v0.3.0 (#571), with the same shape, for
+// vector glyphs.
+#[derive(Clone)]
+pub struct FontData {
+    /// Complete font bytes, shared across consumers and faces of a collection.
+    pub data: Arc<dyn AsRef<[u8]> + Send + Sync>,
+    /// Zero for a standalone font.
+    pub index: u32,
+}
+
 #[expect(missing_docs)]
 pub trait PlatformTextSystem: Send + Sync {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()>;
@@ -1676,6 +1694,12 @@ pub trait PlatformTextSystem: Send + Sync {
     fn all_font_names(&self) -> Vec<String>;
     /// Get the font ID for a font descriptor.
     fn font_id(&self, descriptor: &Font) -> Result<FontId>;
+    /// Returns the selected face for consumers that need outlines, such as vector glyphs.
+    /// Backends that copy or reconstruct font files should reuse the bytes across calls.
+    /// Returns `None` when the platform does not expose the font file.
+    fn font_data(&self, _font_id: FontId) -> Option<FontData> {
+        None
+    }
     /// Prewarm any system font caches needed to shape text.
     fn prewarm_fonts(&self, _font_ids: &[FontId]) {}
     /// Get metrics for a font.

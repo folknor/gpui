@@ -12,7 +12,8 @@ use crate::{
     BorderStyle, Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle,
     Decorations, DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId,
     Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId,
-    GlyphId, GpuSpecs, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding,
+    GlyphId, GlyphRendering, GpuSpecs, Hsla, ImageId, InputHandler, InputPreference, IsZero,
+    KeyBinding,
     KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
     Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
     MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
@@ -23,13 +24,16 @@ use crate::{
     SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
     SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
     TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
-    Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    Underline, UnderlineStyle, VectorGlyph, VectorGlyphAtlas, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds,
     WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams, WindowTextSystem,
     WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
 };
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;
+use crate::scene::{LoweredGlyph, VectorGlyphSource};
+use crate::vector_glyphs::{self, GlyphLookup, VectorGlyphOutline};
 use anyhow::{Context as _, Result, anyhow};
 use derive_more::{Deref, DerefMut};
 use futures::channel::oneshot;
@@ -1446,6 +1450,27 @@ enum InputModality {
 
 const MAX_GLYPH_CACHE_ENTRIES: usize = 16_384;
 
+/// Where a glyph's outline lands in device pixels, with its baseline origin at
+/// `origin` and an em `ppem` pixels tall. Font units grow upward, pixels down.
+fn vector_glyph_outline_bounds(
+    origin: Point<ScaledPixels>,
+    ppem: f32,
+    outline: &VectorGlyphOutline,
+) -> Bounds<ScaledPixels> {
+    let scale = ppem / outline.units_per_em;
+    let [min_x, min_y, max_x, max_y] = outline.bounds;
+    Bounds {
+        origin: point(
+            ScaledPixels(origin.x.0 + min_x * scale),
+            ScaledPixels(origin.y.0 - max_y * scale),
+        ),
+        size: size(
+            ScaledPixels((max_x - min_x) * scale),
+            ScaledPixels((max_y - min_y) * scale),
+        ),
+    }
+}
+
 #[derive(Clone, Copy)]
 struct CachedGlyph {
     raster_bounds: Bounds<DevicePixels>,
@@ -1521,11 +1546,14 @@ pub struct Window {
     is_resizable: bool,
     is_minimizable: bool,
     sprite_atlas: Arc<dyn PlatformAtlas>,
+    /// `None` where the platform can't draw vector glyphs.
+    vector_glyph_atlas: Option<Arc<VectorGlyphAtlas>>,
     image_atlas_cache: WindowImageAtlasCache,
     last_atlas_scale_factor: f32,
     text_system: Rc<WindowTextSystem>,
     glyph_cache: WindowGlyphCache,
     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
+    glyph_rendering: Rc<Cell<GlyphRendering>>,
     rem_size: Pixels,
     /// The stack of override values for the window's rem size.
     ///
@@ -2014,6 +2042,7 @@ impl Window {
 
         let display_id = platform_window.display().map(|display| display.id());
         let sprite_atlas = platform_window.sprite_atlas();
+        let vector_glyph_atlas = platform_window.vector_glyph_atlas();
         let mouse_position = platform_window.mouse_position();
         let modifiers = platform_window.modifiers();
         let capslock = platform_window.capslock();
@@ -2733,11 +2762,13 @@ impl Window {
             is_resizable,
             is_minimizable,
             sprite_atlas,
+            vector_glyph_atlas,
             image_atlas_cache: WindowImageAtlasCache::new(MAX_INACTIVE_IMAGE_ATLAS_BYTES),
             last_atlas_scale_factor: scale_factor,
             text_system,
             glyph_cache: WindowGlyphCache::new(),
             text_rendering_mode: cx.text_rendering_mode.clone(),
+            glyph_rendering: cx.glyph_rendering.clone(),
             rem_size: px(16.),
             rem_size_override_stack: SmallVec::new(),
             viewport_size: content_size,
@@ -4239,6 +4270,9 @@ impl Window {
             } else if self.sprite_atlas.take_glyphs_invalidated() {
                 self.glyph_cache.clear();
             }
+            if let Some(atlas) = &self.vector_glyph_atlas {
+                atlas.start_frame();
+            }
             self.draw_roots(cx);
             #[cfg(feature = "profiler")]
             {
@@ -4250,6 +4284,7 @@ impl Window {
                     scale_factor,
                 );
             }
+            self.lower_vector_glyphs();
         }
         self.dirty_views.clear();
         self.next_frame.window_active = self.active.get();
@@ -5694,8 +5729,33 @@ impl Window {
             (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
         );
         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
-        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
         let dilation = self.text_system().glyph_dilation_for_color(color);
+
+        match self.glyph_rendering.get() {
+            GlyphRendering::Sprites => {}
+            GlyphRendering::Vector => {
+                let raster_params = RenderGlyphParams {
+                    font_id,
+                    glyph_id,
+                    font_size,
+                    subpixel_variant,
+                    scale_factor,
+                    is_emoji: false,
+                    subpixel_rendering: false,
+                    dilation,
+                };
+                if self.paint_vector_glyph(
+                    glyph_origin,
+                    raster_params,
+                    integer_origin,
+                    color.opacity(element_opacity),
+                ) {
+                    return Ok(());
+                }
+            }
+        }
+
+        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
         let params = RenderGlyphParams {
             font_id,
             glyph_id,
@@ -5740,6 +5800,98 @@ impl Window {
             }
         }
         Ok(())
+    }
+
+    /// Paints a glyph from its outline at `origin`, the baseline in device
+    /// pixels, if this window draws vector glyphs and the atlas has the
+    /// outline. Returns whether it did; if not, the caller paints a sprite.
+    fn paint_vector_glyph(
+        &mut self,
+        origin: Point<ScaledPixels>,
+        raster_params: RenderGlyphParams,
+        raster_origin: Point<ScaledPixels>,
+        color: Hsla,
+    ) -> bool {
+        let Some(atlas) = &self.vector_glyph_atlas else {
+            return false;
+        };
+        let font_id = raster_params.font_id;
+        let Some(key) = vector_glyphs::outline_key(font_id, raster_params.glyph_id) else {
+            return false;
+        };
+        let text_system = &self.text_system;
+        let outline = match atlas.lookup(&key, font_id, || text_system.font_data(font_id)) {
+            GlyphLookup::Vector(outline) => outline,
+            GlyphLookup::Raster => return false,
+        };
+
+        let ppem = raster_params.font_size.0 * raster_params.scale_factor;
+        let outline_bounds = vector_glyph_outline_bounds(origin, ppem, &outline);
+        let glyph = VectorGlyph {
+            order: 0,
+            bounds: outline_bounds.dilate(ScaledPixels(1.)),
+            outline_bounds,
+            content_mask: self.snapped_content_mask(),
+            color,
+            ppem,
+            location: outline.location,
+            source: VectorGlyphSource {
+                key,
+                raster_params,
+                raster_origin,
+            },
+        };
+        self.next_frame.scene.insert_primitive(glyph);
+        true
+    }
+
+    /// Looks up every vector glyph of the frame just painted, so the renderer
+    /// finds each where the atlas holds it now, and draws as a sprite any the
+    /// atlas can't hold this frame.
+    fn lower_vector_glyphs(&mut self) {
+        if self.next_frame.scene.vector_glyphs.is_empty() {
+            return;
+        }
+        let Some(atlas) = &self.vector_glyph_atlas else {
+            debug_assert!(false, "vector glyphs painted without an atlas");
+            return;
+        };
+        let text_system = &self.text_system;
+        let glyph_cache = &mut self.glyph_cache;
+        let sprite_atlas = &self.sprite_atlas;
+        self.next_frame.scene.lower_vector_glyphs(|glyph| {
+            let source = &glyph.source;
+            let font_id = source.raster_params.font_id;
+            match atlas.lookup(&source.key, font_id, || text_system.font_data(font_id)) {
+                GlyphLookup::Vector(outline) => LoweredGlyph::Vector(outline.location),
+                GlyphLookup::Raster => {
+                    match glyph_cache.resolve_glyph(
+                        source.raster_params.clone(),
+                        text_system,
+                        sprite_atlas,
+                    ) {
+                        Ok((raster_bounds, Some(tile))) => LoweredGlyph::Sprite(MonochromeSprite {
+                            order: glyph.order,
+                            animation: SpriteAnimationId::NONE,
+                            bounds: Bounds {
+                                origin: source.raster_origin
+                                    + raster_bounds.origin.map(Into::into),
+                                size: tile.bounds.size.map(Into::into),
+                            },
+                            content_mask: glyph.content_mask,
+                            color: glyph.color,
+                            tile,
+                            transformation: TransformationMatrix::unit(),
+                        }),
+                        Ok((_, None)) => LoweredGlyph::Nothing,
+                        Err(error) => {
+                            log::error!("failed to rasterize a vector glyph: {error:#}");
+                            LoweredGlyph::Nothing
+                        }
+                    }
+                }
+            }
+        });
     }
 
     fn should_use_subpixel_rendering(&self, font_id: FontId, font_size: Pixels) -> bool {
@@ -11448,6 +11600,160 @@ mod tests {
                 },
             )
         }
+    }
+
+    const IBM_PLEX: &[u8] =
+        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
+
+    /// A test app whose fonts all have IBM Plex Sans's outlines, which rasterizes
+    /// every visible glyph to an 8x10 sprite.
+    fn vector_glyph_app() -> TestAppContext {
+        use crate::{FontData, TestDispatcher, text_system::font_resolution_tests::CountingTextSystem};
+        let text_system = CountingTextSystem::new(0).with_font_data(FontData {
+            data: Arc::new(IBM_PLEX),
+            index: 0,
+        });
+        TestAppContext::build_with_text_system(TestDispatcher::new(0), None, Arc::new(text_system))
+    }
+
+    fn ibm_plex_glyph(ch: char) -> GlyphId {
+        GlyphId(
+            sluggrs::outline::char_to_glyph_id(IBM_PLEX, 0, ch)
+                .expect("IBM Plex Sans maps the character")
+                .into(),
+        )
+    }
+
+    /// Paints one glyph with its baseline at (10, 20) and counts its paints.
+    struct GlyphView {
+        glyph_id: GlyphId,
+        paints: Rc<Cell<usize>>,
+    }
+
+    impl Render for GlyphView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let glyph_id = self.glyph_id;
+            let paints = self.paints.clone();
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    paints.set(paints.get() + 1);
+                    window
+                        .paint_glyph(
+                            bounds.origin + point(px(10.), px(20.)),
+                            FontId(0),
+                            glyph_id,
+                            px(16.),
+                            crate::black(),
+                        )
+                        .expect("paint glyph");
+                },
+            )
+            .size_full()
+        }
+    }
+
+    /// Holds a [`GlyphView`] as a cached view.
+    struct GlyphRoot {
+        glyphs: Entity<GlyphView>,
+    }
+
+    impl Render for GlyphRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(100.)).child(
+                self.glyphs
+                    .clone()
+                    .cached(crate::StyleRefinement::default().size(px(100.))),
+            )
+        }
+    }
+
+    fn open_glyph_window(
+        cx: &mut TestAppContext,
+        ch: char,
+    ) -> (crate::WindowHandle<GlyphRoot>, Rc<Cell<usize>>) {
+        let paints = Rc::new(Cell::new(0));
+        let glyphs = cx.new(|_| GlyphView {
+            glyph_id: ibm_plex_glyph(ch),
+            paints: paints.clone(),
+        });
+        let window = cx.add_window(|_, _| GlyphRoot { glyphs });
+        (window, paints)
+    }
+
+    /// Redraws the root, which replays its cached glyph view, and returns the
+    /// counts of vector glyphs and monochrome sprites in the frame.
+    fn redraw_glyph_window(
+        window: crate::WindowHandle<GlyphRoot>,
+        cx: &mut TestAppContext,
+    ) -> (usize, usize) {
+        window
+            .update(cx, |_, _, cx| cx.notify())
+            .expect("notify root");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let scene = &window.rendered_frame.scene;
+            (scene.vector_glyphs.len(), scene.monochrome_sprites.len())
+        })
+        .expect("draw window")
+    }
+
+    #[test]
+    fn vector_glyphs_are_painted_where_the_outline_lands_and_replayed() {
+        let mut cx = vector_glyph_app();
+        cx.update(|cx| cx.set_glyph_rendering(crate::GlyphRendering::Vector));
+        let (window, paints) = open_glyph_window(&mut cx, 'A');
+
+        assert_eq!(redraw_glyph_window(window, &mut cx), (1, 0));
+        assert_eq!(paints.get(), 1);
+        let painted = cx
+            .update_window(window.into(), |_, window, _| {
+                window.rendered_frame.scene.vector_glyphs[0].clone()
+            })
+            .unwrap();
+        // The test window's scale factor is 2, so the baseline is at (20, 40)
+        // device pixels and the em is 32 pixels tall. 'A' stands on the
+        // baseline and is shorter than the em.
+        let outline = painted.outline_bounds;
+        assert!(outline.origin.x.0 >= 20.);
+        assert!(outline.origin.y.0 > 40. - 32.);
+        assert!((outline.bottom_left().y.0 - 40.).abs() < 1.);
+        assert_eq!(painted.bounds, outline.dilate(ScaledPixels(1.)));
+        assert_eq!(painted.ppem, 32.);
+
+        // The cached view isn't painted again, but its glyph is drawn again.
+        assert_eq!(redraw_glyph_window(window, &mut cx), (1, 0));
+        assert_eq!(paints.get(), 1);
+        let replayed = cx
+            .update_window(window.into(), |_, window, _| {
+                window.rendered_frame.scene.vector_glyphs[0].location
+            })
+            .unwrap();
+        assert_eq!(replayed, painted.location);
+    }
+
+    #[test]
+    fn switching_glyph_rendering_repaints_cached_views() {
+        let mut cx = vector_glyph_app();
+        let (window, paints) = open_glyph_window(&mut cx, 'A');
+        assert_eq!(redraw_glyph_window(window, &mut cx), (0, 1));
+
+        cx.update(|cx| cx.set_glyph_rendering(crate::GlyphRendering::Vector));
+        assert_eq!(redraw_glyph_window(window, &mut cx), (1, 0));
+        assert_eq!(paints.get(), 2);
+
+        cx.update(|cx| cx.set_glyph_rendering(crate::GlyphRendering::Sprites));
+        assert_eq!(redraw_glyph_window(window, &mut cx), (0, 1));
+        assert_eq!(paints.get(), 3);
+    }
+
+    #[test]
+    fn glyphs_without_outlines_are_painted_as_sprites() {
+        let mut cx = vector_glyph_app();
+        cx.update(|cx| cx.set_glyph_rendering(crate::GlyphRendering::Vector));
+        // A space has no outline. The test text system still rasterizes it.
+        let (window, _) = open_glyph_window(&mut cx, ' ');
+        assert_eq!(redraw_glyph_window(window, &mut cx), (0, 1));
     }
 
     fn paint_test_underlines(window: &mut Window, paint: impl FnOnce(&mut Window)) -> &[Underline] {

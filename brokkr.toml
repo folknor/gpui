@@ -1,0 +1,27 @@
+project = "gpui"
+
+# The pinned stable toolchain rejects the host's user-wide nightly rustflags
+# (-Zthreads), so build with the host's default toolchain instead.
+disable_toolchain = true
+
+# Fork of zed-industries/gpui: upstream's Unicode is not ours to police, and
+# rewriting it would conflict on every rebase.
+[gremlins]
+disable = true
+
+[[check]]
+name = "gpui"
+packages = ["gpui"]
+features = ["test-support"]
+
+[[check]]
+name = "wgpu"
+packages = ["gpui_renderer_wgpu"]
+
+# Lints the host's nightly cargo raises on upstream's manifest, which the
+# pinned toolchain doesn't have.
+[lints]
+allow_exact = [
+    "cargo::unused_workspace_dependencies@Cargo.toml",
+    "cargo::unused_workspace_package_fields@Cargo.toml",
+]

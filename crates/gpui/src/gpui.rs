@@ -58,6 +58,7 @@ mod tab_stop;
 mod taffy;
 mod text_system;
 mod util;
+mod vector_glyphs;
 mod view;
 mod window;
 
@@ -146,6 +147,7 @@ pub use svg_renderer::*;
 pub use taffy::{AvailableSpace, LayoutId};
 pub use text_system::*;
 pub use util::{FutureExt, Timeout};
+pub use vector_glyphs::{GlyphRendering, VectorGlyphAtlas, VectorGlyphLocation};
 pub use view::*;
 pub use window::*;
 

@@ -4,7 +4,7 @@ use cosmic_text::{
     FontFeatures as CosmicFontFeatures, FontSystem, ShapeBuffer, ShapeLine, Stretch, Style, Weight,
 };
 use gpui::{
-    Bounds, DevicePixels, FallbackFontClass, Font, FontFallbacks, FontFeatures, FontId,
+    Bounds, DevicePixels, FallbackFontClass, Font, FontData, FontFallbacks, FontFeatures, FontId,
     FontMetrics, FontRun, GlyphId, IsZero as _, LineLayout, MissingGlyph, MissingGlyphSink, Pixels,
     PlatformTextSystem, RenderGlyphParams, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ShapedGlyph,
     ShapedRun, SharedString, Size, TextRenderingMode, point, size,
@@ -68,6 +68,15 @@ struct LoadedFont {
     /// resolved at load time so `layout_line` shares one chain across faces.
     /// `Arc` keeps clone cheap on the per-run hot path.
     user_fallback_chain: Arc<[(FontId, SharedString)]>,
+}
+
+/// A loaded font's file, which stays put for as long as the font is alive.
+struct LoadedFontBytes(Arc<CosmicTextFont>);
+
+impl AsRef<[u8]> for LoadedFontBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0.data()
+    }
 }
 
 struct FontMatchProperties {
@@ -256,6 +265,16 @@ impl PlatformTextSystem for CosmicTextSystem {
 
     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
         self.0.read().glyph_for_char(font_id, ch)
+    }
+
+    fn font_data(&self, font_id: FontId) -> Option<FontData> {
+        let state = self.0.read();
+        let font = &state.loaded_fonts.get(font_id.0)?.font;
+        let index = state.font_system.db().face(font.id())?.index;
+        Some(FontData {
+            data: Arc::new(LoadedFontBytes(Arc::clone(font))),
+            index,
+        })
     }
 
     fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
@@ -1324,6 +1343,26 @@ mod tests {
         let text_system = CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
         text_system.add_fonts(vec![Cow::Borrowed(IBM_PLEX)])?;
         Ok(text_system)
+    }
+
+    #[test]
+    fn font_data_outlives_the_text_system_and_reuses_the_loaded_bytes() -> Result<()> {
+        let text_system = text_system()?;
+        let font_id = text_system.font_id(&gpui::font("IBM Plex Sans"))?;
+        assert!(text_system.font_data(fid(usize::MAX)).is_none());
+
+        let first = text_system.font_data(font_id).context("no font data")?;
+        let second = text_system.font_data(font_id).context("no font data")?;
+        assert!(std::ptr::eq(
+            (*first.data).as_ref().as_ptr(),
+            (*second.data).as_ref().as_ptr()
+        ));
+
+        drop(text_system);
+        let FontData { data, index } = first;
+        assert_eq!(index, 0);
+        assert_eq!((*data).as_ref(), IBM_PLEX);
+        Ok(())
     }
 
     #[test]

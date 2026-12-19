@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, HitboxId, Hsla,
-    NativeViewId, Path, PathTiles, Pixels, Point, Radians, ScaledPixels, Size, TimedTransformation,
-    bounds_tree::BoundsTree,
+    NativeViewId, Path, PathTiles, Pixels, Point, Radians, RenderGlyphParams, ScaledPixels, Size,
+    TimedTransformation, VectorGlyphLocation, bounds_tree::BoundsTree,
 };
 use smallvec::SmallVec;
 use std::{
@@ -60,6 +60,7 @@ pub struct Scene {
     pub paths: Vec<PaintedPath>,
     pub underlines: Vec<Underline>,
     pub monochrome_sprites: Vec<MonochromeSprite>,
+    pub vector_glyphs: Vec<VectorGlyph>,
     pub subpixel_sprites: Vec<SubpixelSprite>,
     pub polychrome_sprites: Vec<PolychromeSprite>,
     pub surfaces: Vec<PaintSurface>,
@@ -79,6 +80,7 @@ impl Scene {
         self.quads.clear();
         self.underlines.clear();
         self.monochrome_sprites.clear();
+        self.vector_glyphs.clear();
         self.subpixel_sprites.clear();
         self.polychrome_sprites.clear();
         self.surfaces.clear();
@@ -266,6 +268,10 @@ impl Scene {
             Primitive::MonochromeSprite(sprite) => self
                 .monochrome_sprites
                 .push(MonochromeSprite { order, ..sprite }),
+            Primitive::VectorGlyph(mut glyph) => {
+                glyph.order = order;
+                self.vector_glyphs.push(glyph);
+            }
             Primitive::SubpixelSprite(sprite) => self
                 .subpixel_sprites
                 .push(SubpixelSprite { order, ..sprite }),
@@ -303,6 +309,35 @@ impl Scene {
         }
     }
 
+    /// Decides how each vector glyph is drawn this frame, after painting and
+    /// before [`Self::finish`].
+    ///
+    /// Every vector glyph is looked up again, including those replayed from
+    /// cached views, because the atlas moves outlines between frames. A glyph
+    /// that becomes a sprite keeps its draw order: no primitive overlapping a
+    /// glyph shares its order with it, so the order alone keeps it in place.
+    pub(crate) fn lower_vector_glyphs(
+        &mut self,
+        mut lower: impl FnMut(&VectorGlyph) -> LoweredGlyph,
+    ) {
+        let mut sprites = Vec::new();
+        self.vector_glyphs.retain_mut(|glyph| match lower(glyph) {
+            LoweredGlyph::Vector(location) => {
+                glyph.location = location;
+                true
+            }
+            LoweredGlyph::Sprite(sprite) => {
+                sprites.push(MonochromeSprite {
+                    order: glyph.order,
+                    ..sprite
+                });
+                false
+            }
+            LoweredGlyph::Nothing => false,
+        });
+        self.monochrome_sprites.extend(sprites);
+    }
+
     pub fn finish(&mut self) {
         debug_assert!(self.layer_stack.is_empty(), "unbalanced scene layers");
         let keys = &mut Vec::new();
@@ -313,6 +348,7 @@ impl Scene {
         sort_in_place(&mut self.monochrome_sprites, keys, |sprite| {
             (sprite.order, sprite.tile.texture_id.index)
         });
+        self.vector_glyphs.sort_by_key(|glyph| glyph.order);
         sort_in_place(&mut self.subpixel_sprites, keys, |sprite| {
             (sprite.order, sprite.tile.texture_id.index)
         });
@@ -381,6 +417,8 @@ impl Scene {
             underlines_iter: self.underlines.iter().peekable(),
             monochrome_sprites_start: 0,
             monochrome_sprites_iter: self.monochrome_sprites.iter().peekable(),
+            vector_glyphs_start: 0,
+            vector_glyphs_iter: self.vector_glyphs.iter().peekable(),
             subpixel_sprites_start: 0,
             subpixel_sprites_iter: self.subpixel_sprites.iter().peekable(),
             polychrome_sprites_start: 0,
@@ -459,6 +497,7 @@ pub(crate) enum PrimitiveKind {
     Path,
     Underline,
     MonochromeSprite,
+    VectorGlyph,
     SubpixelSprite,
     PolychromeSprite,
     Surface,
@@ -474,7 +513,11 @@ impl PrimitiveKind {
     /// one returned here. Otherwise, it needs a new draw order.
     fn max_shared_kind(self) -> Self {
         match self {
-            Self::MonochromeSprite => Self::Underline,
+            // A vector glyph may become a monochrome sprite at the same draw
+            // order (see `Scene::lower_vector_glyphs`), so it shares orders
+            // only as a monochrome sprite would. Glyphs then never share an
+            // order with anything they overlap but underlines and below.
+            Self::MonochromeSprite | Self::VectorGlyph => Self::Underline,
             Self::SubpixelSprite => Self::MonochromeSprite,
             Self::PolychromeSprite => Self::SubpixelSprite,
             kind => kind,
@@ -496,6 +539,7 @@ pub enum Primitive {
     Path(PaintedPath),
     Underline(Underline),
     MonochromeSprite(MonochromeSprite),
+    VectorGlyph(VectorGlyph),
     SubpixelSprite(SubpixelSprite),
     PolychromeSprite(PolychromeSprite),
     Surface(PaintSurface),
@@ -511,6 +555,7 @@ impl Primitive {
             Primitive::Path(_) => PrimitiveKind::Path,
             Primitive::Underline(_) => PrimitiveKind::Underline,
             Primitive::MonochromeSprite(_) => PrimitiveKind::MonochromeSprite,
+            Primitive::VectorGlyph(_) => PrimitiveKind::VectorGlyph,
             Primitive::SubpixelSprite(_) => PrimitiveKind::SubpixelSprite,
             Primitive::PolychromeSprite(_) => PrimitiveKind::PolychromeSprite,
             Primitive::Surface(_) => PrimitiveKind::Surface,
@@ -525,6 +570,7 @@ impl Primitive {
             Primitive::Path(path) => &path.bounds,
             Primitive::Underline(underline) => &underline.bounds,
             Primitive::MonochromeSprite(sprite) => &sprite.bounds,
+            Primitive::VectorGlyph(glyph) => &glyph.bounds,
             Primitive::SubpixelSprite(sprite) => &sprite.bounds,
             Primitive::PolychromeSprite(sprite) => &sprite.bounds,
             Primitive::Surface(surface) => &surface.bounds,
@@ -553,6 +599,7 @@ impl Primitive {
             Primitive::Path(path) => &path.paint.content_mask,
             Primitive::Underline(underline) => &underline.content_mask,
             Primitive::MonochromeSprite(sprite) => &sprite.content_mask,
+            Primitive::VectorGlyph(glyph) => &glyph.content_mask,
             Primitive::SubpixelSprite(sprite) => &sprite.content_mask,
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
             Primitive::Surface(surface) => &surface.content_mask,
@@ -579,6 +626,8 @@ struct BatchIterator<'a> {
     underlines_iter: Peekable<slice::Iter<'a, Underline>>,
     monochrome_sprites_start: usize,
     monochrome_sprites_iter: Peekable<slice::Iter<'a, MonochromeSprite>>,
+    vector_glyphs_start: usize,
+    vector_glyphs_iter: Peekable<slice::Iter<'a, VectorGlyph>>,
     subpixel_sprites_start: usize,
     subpixel_sprites_iter: Peekable<slice::Iter<'a, SubpixelSprite>>,
     polychrome_sprites_start: usize,
@@ -610,6 +659,10 @@ impl<'a> Iterator for BatchIterator<'a> {
             (
                 self.monochrome_sprites_iter.peek().map(|s| s.order),
                 PrimitiveKind::MonochromeSprite,
+            ),
+            (
+                self.vector_glyphs_iter.peek().map(|glyph| glyph.order),
+                PrimitiveKind::VectorGlyph,
             ),
             (
                 self.subpixel_sprites_iter.peek().map(|s| s.order),
@@ -718,6 +771,20 @@ impl<'a> Iterator for BatchIterator<'a> {
                     range: sprites_start..sprites_end,
                 })
             }
+            PrimitiveKind::VectorGlyph => {
+                let glyphs_start = self.vector_glyphs_start;
+                let mut glyphs_end = glyphs_start + 1;
+                self.vector_glyphs_iter.next();
+                while self
+                    .vector_glyphs_iter
+                    .next_if(|glyph| (glyph.order, batch_kind) < max_order_and_kind)
+                    .is_some()
+                {
+                    glyphs_end += 1;
+                }
+                self.vector_glyphs_start = glyphs_end;
+                Some(PrimitiveBatch::VectorGlyphs(glyphs_start..glyphs_end))
+            }
             PrimitiveKind::SubpixelSprite => {
                 let texture_id = self.subpixel_sprites_iter.peek().unwrap().tile.texture_id;
                 let sprites_start = self.subpixel_sprites_start;
@@ -812,6 +879,8 @@ pub enum PrimitiveBatch {
         texture_id: AtlasTextureId,
         range: Range<usize>,
     },
+    /// Only in scenes of windows that offer a [`crate::VectorGlyphAtlas`].
+    VectorGlyphs(Range<usize>),
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     SubpixelSprites {
         texture_id: AtlasTextureId,
@@ -840,6 +909,7 @@ impl PrimitiveBatch {
                     texture_id.index
                 )
             }
+            Self::VectorGlyphs(range) => format!("vector glyphs ({})", range.len()),
             Self::SubpixelSprites { texture_id, range } => {
                 format!(
                     "subpixel sprites ({}) on atlas {}",
@@ -1071,6 +1141,57 @@ pub struct MonochromeSprite {
     pub content_mask: ContentMask<ScaledPixels>,
     pub color: Hsla,
     pub transformation: TransformationMatrix,
+}
+
+/// A glyph drawn from its outline on the GPU. See
+/// [`crate::GlyphRendering::Vector`].
+#[derive(Clone, Debug)]
+pub struct VectorGlyph {
+    /// Where the glyph sits in the drawing order.
+    pub order: DrawOrder,
+    /// [`Self::outline_bounds`] grown by a device pixel on each side for the
+    /// antialiased edge, which the scene orders and culls the glyph by.
+    pub bounds: Bounds<ScaledPixels>,
+    /// The bounding box of the glyph's outline, which the renderer draws the
+    /// glyph's quad over.
+    pub outline_bounds: Bounds<ScaledPixels>,
+    /// What the glyph is clipped to.
+    pub content_mask: ContentMask<ScaledPixels>,
+    /// The glyph's color, element opacity included.
+    pub color: Hsla,
+    /// The font size in device pixels.
+    pub ppem: f32,
+    /// Where the glyph's outline lives in the window's
+    /// [`crate::VectorGlyphAtlas`] for the frame this scene was drawn in.
+    pub location: VectorGlyphLocation,
+    pub(crate) source: VectorGlyphSource,
+}
+
+/// What a vector glyph was painted from, to look it up again each frame or
+/// draw it as a sprite instead.
+#[derive(Clone, Debug)]
+pub(crate) struct VectorGlyphSource {
+    pub(crate) key: sluggrs::OutlineKey,
+    /// How to rasterize the glyph, always in grayscale.
+    pub(crate) raster_params: RenderGlyphParams,
+    /// The device-pixel origin a rasterized glyph's bounds are relative to.
+    pub(crate) raster_origin: Point<ScaledPixels>,
+}
+
+impl From<VectorGlyph> for Primitive {
+    fn from(glyph: VectorGlyph) -> Self {
+        Primitive::VectorGlyph(glyph)
+    }
+}
+
+/// How [`Scene::lower_vector_glyphs`] draws a vector glyph this frame.
+pub(crate) enum LoweredGlyph {
+    /// From its outline, which the atlas now holds here.
+    Vector(VectorGlyphLocation),
+    /// As this sprite, whose draw order is replaced by the glyph's.
+    Sprite(MonochromeSprite),
+    /// Not at all: rasterized, the glyph has no pixels.
+    Nothing,
 }
 
 /// Refers to an animation of the scene a sprite is inserted into.
@@ -1346,6 +1467,125 @@ mod tests {
     fn batch_labels(scene: &mut Scene) -> Vec<String> {
         scene.finish();
         scene.batches().map(|batch| batch.label()).collect()
+    }
+
+    fn vector_glyph(x: f32) -> VectorGlyph {
+        VectorGlyph {
+            order: 0,
+            bounds: square(x),
+            outline_bounds: square(x),
+            content_mask: ContentMask { bounds: square(x) },
+            color: Hsla::default(),
+            ppem: 10.,
+            location: VectorGlyphLocation { glyph_offset: 0 },
+            source: VectorGlyphSource {
+                key: sluggrs::OutlineKey::new(
+                    sluggrs::FontKey(0),
+                    1,
+                    sluggrs::VariationKey::default(),
+                    false,
+                )
+                .unwrap(),
+                raster_params: RenderGlyphParams {
+                    font_id: crate::FontId(0),
+                    glyph_id: crate::GlyphId(1),
+                    font_size: crate::px(10.),
+                    subpixel_variant: Point::default(),
+                    scale_factor: 1.,
+                    is_emoji: false,
+                    subpixel_rendering: false,
+                    dilation: 0,
+                },
+                raster_origin: Point::default(),
+            },
+        }
+    }
+
+    fn monochrome_sprite(x: f32) -> MonochromeSprite {
+        MonochromeSprite {
+            order: 0,
+            animation: SpriteAnimationId::NONE,
+            tile: AtlasTile {
+                texture_id: AtlasTextureId {
+                    index: 0,
+                    kind: crate::AtlasTextureKind::Monochrome,
+                },
+                tile_id: crate::TileId(0),
+                padding: 0,
+                bounds: Bounds::default(),
+            },
+            bounds: square(x),
+            content_mask: ContentMask { bounds: square(x) },
+            color: Hsla::default(),
+            transformation: TransformationMatrix::unit(),
+        }
+    }
+
+    #[test]
+    fn overlapping_vector_glyphs_never_share_a_draw_order() {
+        let mut scene = Scene::default();
+        scene.insert_primitive(vector_glyph(0.));
+        scene.insert_primitive(vector_glyph(5.));
+        scene.insert_primitive(vector_glyph(30.));
+        scene.finish();
+        let order_at = |x: f32| {
+            scene
+                .vector_glyphs
+                .iter()
+                .find(|glyph| glyph.bounds == square(x))
+                .unwrap()
+                .order
+        };
+        assert_ne!(order_at(0.), order_at(5.));
+        assert_eq!(order_at(0.), order_at(30.));
+    }
+
+    #[test]
+    fn a_vector_glyph_drawn_as_a_sprite_keeps_its_place() {
+        let paint = || {
+            let mut scene = Scene::default();
+            scene.insert_primitive(quad(0.));
+            scene.insert_primitive(vector_glyph(0.));
+            scene.insert_primitive(quad(0.));
+            scene
+        };
+
+        let mut scene = paint();
+        scene.lower_vector_glyphs(|_| LoweredGlyph::Vector(VectorGlyphLocation { glyph_offset: 7 }));
+        assert_eq!(
+            batch_labels(&mut scene),
+            ["quads (1)", "vector glyphs (1)", "quads (1)"]
+        );
+        assert_eq!(scene.vector_glyphs[0].location.glyph_offset, 7);
+
+        let mut scene = paint();
+        scene.lower_vector_glyphs(|_| LoweredGlyph::Sprite(monochrome_sprite(0.)));
+        assert_eq!(
+            batch_labels(&mut scene),
+            ["quads (1)", "monochrome sprites (1) on atlas 0", "quads (1)"]
+        );
+
+        let mut scene = paint();
+        scene.lower_vector_glyphs(|_| LoweredGlyph::Nothing);
+        assert_eq!(batch_labels(&mut scene), ["quads (2)"]);
+    }
+
+    #[test]
+    fn a_glyph_drawn_as_a_sprite_shares_its_order_with_glyphs_it_does_not_overlap() {
+        let mut scene = Scene::default();
+        scene.insert_primitive(vector_glyph(0.));
+        scene.insert_primitive(vector_glyph(30.));
+        scene.lower_vector_glyphs(|glyph| {
+            if glyph.bounds == square(0.) {
+                LoweredGlyph::Sprite(monochrome_sprite(0.))
+            } else {
+                LoweredGlyph::Vector(glyph.location)
+            }
+        });
+        assert_eq!(
+            batch_labels(&mut scene),
+            ["monochrome sprites (1) on atlas 0", "vector glyphs (1)"]
+        );
     }
 
     #[test]

@@ -2185,6 +2185,7 @@ dependencies = [
  "serde",
  "serde_json",
  "slotmap",
+ "sluggrs",
  "smallvec",
  "smol",
  "spin 0.10.1",
@@ -2701,6 +2702,21 @@ checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
 ]
+
+[[package]]
+name = "hotpath"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "507173c0702681c9daff7043fc9f3f3530e22868e7718978b2f28af505e52f9c"
+dependencies = [
+ "hotpath-macros",
+]
+
+[[package]]
+name = "hotpath-macros"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d13f20e1d1444098f8ebe8e21344c88cd782e00f0976581b6cc395b0634e859f"
 
 [[package]]
 name = "http"
@@ -5317,6 +5333,16 @@ checksum = "bdd58c3c93c3d278ca835519292445cb4b0d4dc59ccfdf7ceadaab3f8aeb4038"
 dependencies = [
  "serde",
  "version_check",
+]
+
+[[package]]
+name = "sluggrs"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "hotpath",
+ "rustc-hash 2.1.4",
+ "skrifa 0.44.0",
 ]
 
 [[package]]

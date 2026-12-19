@@ -822,6 +822,8 @@ impl MetalRenderer {
                     self.draw_native_views(range, instance_bindings, &command_encoder)
                 }
                 PrimitiveBatch::SubpixelSprites { .. } => unreachable!(),
+                // Apple windows offer no vector glyph atlas, so they paint none.
+                PrimitiveBatch::VectorGlyphs(_) => unreachable!(),
             }
         }
 

@@ -489,6 +489,8 @@ impl D3D11Renderer {
                 PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
                 // Native views are only composited on macOS.
                 PrimitiveBatch::NativeViews(_) => Ok(()),
+                // Windows windows offer no vector glyph atlas, so they paint none.
+                PrimitiveBatch::VectorGlyphs(_) => unreachable!(),
             }
             .with_context(|| {
                 format!(
