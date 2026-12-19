@@ -69,6 +69,7 @@ mod taffy;
 mod text_system;
 mod transformation;
 mod util;
+mod vector_glyphs;
 mod view;
 mod window;
 mod window_context;
@@ -295,8 +296,8 @@ pub use queue::{PriorityQueueReceiver, PriorityQueueSender};
 pub use scene::{
     BorderStyle, ContentMask, DrawOrder, HitboxId, MonochromeSprite, NativeViewId, PaddedBool32,
     PaintNativeView, PaintSurface, PaintedPath, PathPaint, PolychromeSprite, Primitive,
-    PrimitiveBatch, Quad, Scene, Shadow, SpriteAnimationId, SubpixelSprite, Underline, quad_depth,
-    quad_depth_scale,
+    PrimitiveBatch, Quad, Scene, Shadow, SpriteAnimationId, SubpixelSprite, Underline, VectorGlyph,
+    quad_depth, quad_depth_scale,
 };
 #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
 pub use seeds::calculate_seeds;
@@ -341,6 +342,7 @@ pub use text_system::{
 };
 pub use transformation::{Easing, TimedTransformation, Transformation, TransformationMatrix};
 pub use util::{FutureExt, Timeout};
+pub use vector_glyphs::{GlyphRendering, VectorGlyphAtlas, VectorGlyphLocation};
 #[doc(hidden)]
 pub use view::ViewElement;
 pub use view::{AnyView, AnyWeakView, EmptyView, View};

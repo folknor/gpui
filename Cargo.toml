@@ -56,6 +56,9 @@ sum_tree = { path = "crates/sum_tree", package = "gpui_sum_tree", version = "=0.
 font-kit = { git = "https://github.com/zed-industries/font-kit", rev = "94b0f28166665e8fd2f53ff6d268a14955c82269", package = "zed-font-kit", version = "0.14.1-zed", default-features = false }
 wasm_thread = { git = "https://github.com/zed-industries/wasm_thread", rev = "0cf96c7708dfb97ccf3da50347e25edcf75d6937", features = ["es_modules"] }
 
+# Vector glyph core, developed alongside this fork.
+sluggrs = { path = "../sluggrs/crates/sluggrs" }
+
 accesskit = { version = "0.25.2", features = ["enumn"] }
 accesskit_macos = "0.27.3"
 accesskit_unix = "0.24"
