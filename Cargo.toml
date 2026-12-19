@@ -48,8 +48,8 @@ http_client = { path = "crates/http_client" , package = "gpui_http_client", vers
 refineable = { path = "crates/refineable" , package = "gpui_refineable", version = "=0.3.0" }
 sum_tree = { path = "crates/sum_tree" , package = "gpui_sum_tree", version = "=0.3.0" }
 
-# Vector glyph core, developed alongside this fork.
-sluggrs = { path = "../sluggrs/crates/sluggrs" }
+# Vector glyph core. Cargo.lock pins the commit.
+sluggrs = { git = "https://github.com/folknor/sluggrs" }
 
 font-kit = { package = "zed-font-kit", version = "=0.3.0", default-features = false }
 scap = { default-features = false, package = "zed-scap", version = "=0.3.0" }
