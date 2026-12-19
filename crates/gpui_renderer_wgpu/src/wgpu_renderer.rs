@@ -1,9 +1,10 @@
+use crate::vector_glyphs::{CoverageCorrection, VectorGlyphFrame, VectorGlyphRenderer};
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::{
     AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels,
-    Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
+    Scene, Size, VectorGlyphAtlas, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
 };
 use gpui_util::collections::FxHashMap;
 use log::warn;
@@ -225,6 +226,12 @@ struct WgpuRendererCore {
     transient_attachments: bool,
     adapter_info: wgpu::AdapterInfo,
     depth_texture: Option<DepthTexture>,
+    /// `None` when the window has no vector glyph atlas or the device can't
+    /// draw from one.
+    vector_glyphs: Option<VectorGlyphRenderer>,
+    /// Set when a frame's vector glyphs couldn't be drawn until the window
+    /// draws again; the renderer turns it into a redraw request.
+    vector_glyphs_need_redraw: bool,
     /// The format the pipelines draw into, for creating offscreen render targets.
     #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
     target_format: wgpu::TextureFormat,
@@ -257,6 +264,10 @@ pub struct WgpuRenderer {
     state: RendererState,
     surface_config: wgpu::SurfaceConfiguration,
     atlas: Rc<WgpuAtlas>,
+    /// Kept across device recovery, because the window holds it for its
+    /// lifetime. `None` when the device the renderer started on can't draw
+    /// vector glyphs.
+    vector_glyph_atlas: Option<Arc<VectorGlyphAtlas>>,
     transparent_alpha_mode: wgpu::CompositeAlphaMode,
     opaque_alpha_mode: wgpu::CompositeAlphaMode,
     max_texture_size: u32,
@@ -405,6 +416,7 @@ impl WgpuRenderer {
         };
 
         let atlas = Rc::new(WgpuAtlas::from_context(context));
+        let vector_glyph_atlas = new_vector_glyph_atlas(context);
 
         Self::new_internal(
             Some(Rc::clone(&gpu_context)),
@@ -414,6 +426,7 @@ impl WgpuRenderer {
             surface_configured,
             compositor_gpu,
             atlas,
+            vector_glyph_atlas,
         )
     }
 
@@ -437,7 +450,17 @@ impl WgpuRenderer {
         config: WgpuSurfaceConfig,
     ) -> anyhow::Result<Self> {
         let atlas = Rc::new(WgpuAtlas::from_context(context));
-        Self::new_internal(None, context, surface, config, false, None, atlas)
+        let vector_glyph_atlas = new_vector_glyph_atlas(context);
+        Self::new_internal(
+            None,
+            context,
+            surface,
+            config,
+            false,
+            None,
+            atlas,
+            vector_glyph_atlas,
+        )
     }
 
     /// Returns the surface configuration for `config`, along with the transparent and
@@ -543,6 +566,7 @@ impl WgpuRenderer {
         surface_configured: bool,
         compositor_gpu: Option<CompositorGpuHint>,
         atlas: Rc<WgpuAtlas>,
+        vector_glyph_atlas: Option<Arc<VectorGlyphAtlas>>,
     ) -> anyhow::Result<Self> {
         let (surface_config, transparent_alpha_mode, opaque_alpha_mode) =
             Self::surface_configuration(&surface, &context.adapter, &context.device, &config)?;
@@ -555,7 +579,13 @@ impl WgpuRenderer {
         let surface_format = SurfaceFormats::of(&surface_config).view;
         let alpha_mode = surface_config.alpha_mode;
         let max_texture_size = context.device.limits().max_texture_dimension_2d;
-        let core = WgpuRendererCore::new(context, atlas.clone(), surface_format, alpha_mode);
+        let core = WgpuRendererCore::new(
+            context,
+            atlas.clone(),
+            vector_glyph_atlas.clone(),
+            surface_format,
+            alpha_mode,
+        );
 
         Ok(Self {
             context: gpu_context,
@@ -563,6 +593,7 @@ impl WgpuRenderer {
             state: RendererState::Ready { surface, core },
             surface_config,
             atlas,
+            vector_glyph_atlas,
             transparent_alpha_mode,
             opaque_alpha_mode,
             max_texture_size,
@@ -1117,6 +1148,12 @@ impl WgpuRenderer {
         &self.atlas
     }
 
+    /// The atlas of glyph outlines for the window to paint vector glyphs into,
+    /// or `None` when this renderer can't draw them.
+    pub fn vector_glyph_atlas(&self) -> Option<&Arc<VectorGlyphAtlas>> {
+        self.vector_glyph_atlas.as_ref()
+    }
+
     pub fn supports_dual_source_blending(&self) -> bool {
         self.core().is_some_and(|core| core.dual_source_blending)
     }
@@ -1260,6 +1297,9 @@ impl WgpuRenderer {
         }
 
         core.resources.queue.present(frame);
+        if std::mem::take(&mut core.vector_glyphs_need_redraw) {
+            self.needs_redraw = true;
+        }
         #[cfg(not(target_family = "wasm"))]
         if core.atlas.take_dropped_textures() {
             core.atlas.schedule_reclaim_poll();
@@ -1272,11 +1312,22 @@ impl WgpuRendererCore {
     fn new(
         context: &WgpuContext,
         atlas: Rc<WgpuAtlas>,
+        vector_glyph_atlas: Option<Arc<VectorGlyphAtlas>>,
         target_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
     ) -> Self {
         let device = Arc::clone(&context.device);
         let queue = Arc::clone(&context.queue);
+        let vector_glyphs = vector_glyph_atlas.and_then(|vector_glyph_atlas| {
+            let max_bytes = context.vector_glyph_atlas_bytes()?;
+            Some(VectorGlyphRenderer::new(
+                &device,
+                vector_glyph_atlas,
+                max_bytes,
+                target_format,
+                DEPTH_FORMAT,
+            ))
+        });
         let rendering_params = RenderingParameters::new();
         let uses_texture_instance_data = context.uses_texture_instance_data();
         let dual_source_blending = context.supports_dual_source_blending();
@@ -1393,6 +1444,8 @@ impl WgpuRendererCore {
             transient_attachments: context.supports_transient_attachments(),
             adapter_info: context.adapter.get_info(),
             depth_texture: None,
+            vector_glyphs,
+            vector_glyphs_need_redraw: false,
             #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
             target_format,
             max_texture_size,
@@ -1401,6 +1454,14 @@ impl WgpuRendererCore {
 
     fn resources(&self) -> &WgpuResources {
         &self.resources
+    }
+
+    /// The atlas this core draws vector glyphs from, if it can.
+    #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+    fn vector_glyph_atlas(&self) -> Option<Arc<VectorGlyphAtlas>> {
+        self.vector_glyphs
+            .as_ref()
+            .map(|vector_glyphs| Arc::clone(vector_glyphs.atlas()))
     }
 
     fn rebuild_pipelines(
@@ -1420,6 +1481,9 @@ impl WgpuRendererCore {
             self.dual_source_blending,
             self.uses_texture_instance_data,
         );
+        if let Some(vector_glyphs) = &mut self.vector_glyphs {
+            vector_glyphs.rebuild_pipeline(&self.resources.device, surface_format, DEPTH_FORMAT);
+        }
     }
 
     fn resources_mut(&mut self) -> &mut WgpuResources {
@@ -1506,6 +1570,7 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&globals),
         );
         self.prepare_texture_bind_groups(scene);
+        self.prepare_vector_glyphs(scene, size);
         self.ensure_depth_texture(size);
         let depth_view = &self
             .depth_texture
@@ -1627,9 +1692,13 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
-                    // No wgpu window offers a vector glyph atlas until this
-                    // renderer can draw from it, so none paints vector glyphs.
-                    PrimitiveBatch::VectorGlyphs(_) => unreachable!(),
+                    PrimitiveBatch::VectorGlyphs(range) => {
+                        if let Some(vector_glyphs) = &self.vector_glyphs {
+                            vector_glyphs.draw(range, &mut pass);
+                            // The vector glyph pipeline binds its own group 0.
+                            pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
+                        }
+                    }
                     PrimitiveBatch::SubpixelSprites { texture_id, range } => {
                         let resources = self.resources();
                         self.draw_sprites(
@@ -1769,6 +1838,37 @@ impl WgpuRendererCore {
                     },
                 ],
             })
+    }
+
+    /// Seals the window's vector glyph atlas and uploads what the scene's
+    /// vector glyphs need.
+    fn prepare_vector_glyphs(&mut self, scene: &Scene, size: Size<DevicePixels>) {
+        let Some(vector_glyphs) = &mut self.vector_glyphs else {
+            // Only after device recovery onto an adapter that can't draw them,
+            // since the window keeps the atlas it was created with.
+            static WARNED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !scene.vector_glyphs.is_empty()
+                && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                warn!("this GPU can't draw vector glyphs; text drawn with them is missing");
+            }
+            return;
+        };
+        let coverage = CoverageCorrection {
+            gamma_ratios: self.rendering_params.gamma_ratios,
+            enhanced_contrast: self.rendering_params.grayscale_enhanced_contrast,
+        };
+        match vector_glyphs.prepare(
+            &self.resources.device,
+            &self.resources.queue,
+            scene,
+            size,
+            coverage,
+        ) {
+            VectorGlyphFrame::Ready => {}
+            VectorGlyphFrame::NeedsRedraw => self.vector_glyphs_need_redraw = true,
+        }
     }
 
     fn prepare_texture_bind_groups(&mut self, scene: &Scene) {
@@ -2354,6 +2454,7 @@ impl WgpuRenderer {
             needs_new_context,
             self.compositor_gpu,
             self.atlas.clone(),
+            self.vector_glyph_atlas.clone(),
         )?;
         self.set_subpixel_layout(is_bgr);
 
@@ -2754,6 +2855,7 @@ impl WgpuHeadlessRenderer {
         let core = WgpuRendererCore::new(
             &context,
             atlas,
+            new_vector_glyph_atlas(&context),
             target_format,
             wgpu::CompositeAlphaMode::Opaque,
         );
@@ -2881,6 +2983,10 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
         self.core.atlas.clone()
     }
 
+    fn vector_glyph_atlas(&self) -> Option<Arc<VectorGlyphAtlas>> {
+        self.core.vector_glyph_atlas()
+    }
+
     #[cfg(feature = "bench-support")]
     fn take_gpu_stats(&mut self) -> anyhow::Result<gpui::GpuStats> {
         let Some(profiler) = &mut self.gpu_frame_profiler else {
@@ -2902,6 +3008,13 @@ trait FrameQueries {
 
     /// Called right before each of the frame's render passes ends.
     fn pass_ending(&mut self, pass: &mut wgpu::RenderPass<'_>);
+}
+
+/// A vector glyph atlas for a renderer on `context`, if its device can draw
+/// vector glyphs.
+fn new_vector_glyph_atlas(context: &WgpuContext) -> Option<Arc<VectorGlyphAtlas>> {
+    let max_bytes = context.vector_glyph_atlas_bytes()?;
+    Some(Arc::new(VectorGlyphAtlas::new(max_bytes)))
 }
 
 fn instance_range(range: Range<usize>) -> Range<u32> {
@@ -3002,6 +3115,154 @@ mod tests {
             corner_radii: Corners::default(),
             border_widths: Edges::default(),
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    const IBM_PLEX: &[u8] =
+        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
+
+    /// Renders `Slug` unwrapped in 32px IBM Plex Sans, colored `color`, inside
+    /// a white box `width` logical pixels wide that clips it, in a 120x48
+    /// window with a scale factor of two. Returns the screenshot and how many glyphs the
+    /// frame drew as vectors.
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    fn render_text(
+        glyph_rendering: gpui::GlyphRendering,
+        color: Hsla,
+        width: f32,
+    ) -> anyhow::Result<(gpui::BgraImage, usize)> {
+        use gpui::{
+            AppContext as _, ParentElement as _, PlatformTextSystem as _, Styled as _,
+            TestAppContext, px,
+        };
+
+        struct Text {
+            color: Hsla,
+            width: f32,
+        }
+
+        impl gpui::Render for Text {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::div().size_full().bg(gpui::white()).child(
+                    gpui::div()
+                        .w(px(self.width))
+                        .h_full()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .font_family("IBM Plex Sans")
+                        .text_size(px(32.))
+                        .text_color(self.color)
+                        .child("Slug"),
+                )
+            }
+        }
+
+        let text_system = Arc::new(crate::CosmicTextSystem::new_without_system_fonts(
+            "IBM Plex Sans",
+        ));
+        text_system.add_fonts(vec![std::borrow::Cow::Borrowed(IBM_PLEX)])?;
+        let mut cx = TestAppContext::builder()
+            .with_text_system(text_system)
+            .with_renderer_factory(|| {
+                WgpuHeadlessRenderer::new()
+                    .map(|renderer| Some(Box::new(renderer) as Box<dyn PlatformHeadlessRenderer>))
+            })
+            .build();
+        cx.update(|cx| cx.set_glyph_rendering(glyph_rendering));
+        let window = cx.open_headless_window(gpui::size(px(120.), px(48.)), |_, cx| {
+            cx.new(|_| Text { color, width })
+        })?;
+        let vector_glyphs = cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.rendered_scene().vector_glyphs.len()
+        })?;
+        Ok((cx.capture_screenshot(window.into())?, vector_glyphs))
+    }
+
+    /// How far each pixel is from the white background, summed over channels.
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    fn ink(pixel: &[u8; 4]) -> u32 {
+        pixel[..3]
+            .iter()
+            .map(|&channel| u32::from(255 - channel))
+            .sum()
+    }
+
+    /// Every pixel with its position, as blue, green, red and alpha.
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    fn enumerate_pixels(image: &gpui::BgraImage) -> impl Iterator<Item = (u32, u32, &[u8; 4])> {
+        let width = u32::from(image.size().width);
+        (0..)
+            .zip(image.pixels())
+            .map(move |(index, pixel)| (index % width, index / width, pixel))
+    }
+
+    /// The smallest box holding every clearly inked pixel: left, top, right, bottom.
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    fn ink_bounds(image: &gpui::BgraImage) -> Option<[u32; 4]> {
+        enumerate_pixels(image)
+            .filter(|(_, _, pixel)| ink(pixel) > 96)
+            .fold(None, |bounds, (x, y, _)| {
+                let [left, top, right, bottom] = bounds.unwrap_or([x, y, x, y]);
+                Some([left.min(x), top.min(y), right.max(x), bottom.max(y)])
+            })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    #[test]
+    fn vector_glyphs_draw_the_text_sprites_draw() -> anyhow::Result<()> {
+        let (sprites, sprite_vectors) =
+            render_text(gpui::GlyphRendering::Sprites, gpui::black(), 120.)?;
+        let (vectors, vector_count) =
+            render_text(gpui::GlyphRendering::Vector, gpui::black(), 120.)?;
+        assert_eq!(sprite_vectors, 0);
+        assert_eq!(vector_count, "Slug".len());
+
+        let sprite_bounds = ink_bounds(&sprites).expect("sprites drew the text");
+        let vector_bounds = ink_bounds(&vectors).expect("vector glyphs drew the text");
+        for (sprite_edge, vector_edge) in sprite_bounds.into_iter().zip(vector_bounds) {
+            assert!(
+                sprite_edge.abs_diff(vector_edge) <= 2,
+                "ink box {vector_bounds:?} differs from the sprites' {sprite_bounds:?}"
+            );
+        }
+
+        // Hinting and coverage differ, but the same strokes cover about the
+        // same area.
+        let total_ink = |image: &gpui::BgraImage| image.pixels().iter().map(ink).sum::<u32>() as f32;
+        let ratio = total_ink(&vectors) / total_ink(&sprites);
+        assert!(
+            (0.8..1.25).contains(&ratio),
+            "vector glyphs have {ratio} times the sprites' ink"
+        );
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    #[test]
+    fn vector_glyphs_are_clipped_and_take_the_text_color() -> anyhow::Result<()> {
+        // 10 logical pixels cuts through the middle of the "S".
+        let (image, vector_count) = render_text(gpui::GlyphRendering::Vector, gpui::red(), 10.)?;
+        assert!(vector_count > 0);
+        let clip_right = 2 * 10;
+        let [_, _, right, _] = ink_bounds(&image).expect("the clipped text is drawn");
+        assert!(right < clip_right, "ink reaches x = {right}, past the clip");
+        for (x, y, pixel) in enumerate_pixels(&image) {
+            let [blue, green, red, _] = *pixel;
+            assert!(
+                x < clip_right || [red, green, blue] == [255; 3],
+                "paint at ({x}, {y}) outside the clip: {pixel:?}"
+            );
+            assert!(
+                red >= green && green.abs_diff(blue) <= 2,
+                "pixel ({x}, {y}) isn't a tint of red: {pixel:?}"
+            );
+        }
+        Ok(())
     }
 
     #[cfg(all(target_os = "linux", feature = "bench-support"))]
