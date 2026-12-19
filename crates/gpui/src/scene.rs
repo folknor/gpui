@@ -1477,7 +1477,10 @@ mod tests {
             content_mask: ContentMask { bounds: square(x) },
             color: Hsla::default(),
             ppem: 10.,
-            location: VectorGlyphLocation { glyph_offset: 0 },
+            location: VectorGlyphLocation {
+                glyph_offset: 0,
+                cmd_texels: 0,
+            },
             source: VectorGlyphSource {
                 key: sluggrs::OutlineKey::new(
                     sluggrs::FontKey(0),
@@ -1551,7 +1554,12 @@ mod tests {
         };
 
         let mut scene = paint();
-        scene.lower_vector_glyphs(|_| LoweredGlyph::Vector(VectorGlyphLocation { glyph_offset: 7 }));
+        scene.lower_vector_glyphs(|_| {
+            LoweredGlyph::Vector(VectorGlyphLocation {
+                glyph_offset: 7,
+                cmd_texels: 0,
+            })
+        });
         assert_eq!(
             batch_labels(&mut scene),
             ["quads (1)", "vector glyphs (1)", "quads (1)"]

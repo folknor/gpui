@@ -19,9 +19,10 @@ use std::{
     sync::{self, Arc},
 };
 
-/// Test windows without a renderer can draw vector glyphs, so tests can opt
-/// into them with [`crate::App::set_glyph_rendering`]. The buffer grows only
-/// as glyphs arrive.
+/// Test windows without a renderer can paint vector glyphs, so tests can opt
+/// into them with [`crate::App::set_glyph_rendering`]. Windows with a
+/// headless renderer use the renderer's atlas, if it has one. The buffer
+/// grows only as glyphs arrive.
 const TEST_VECTOR_GLYPH_ATLAS_BYTES: u64 = 64 << 20;
 
 pub(crate) struct TestWindowState {
@@ -133,10 +134,12 @@ impl TestWindow {
             platform,
             handle,
             sprite_atlas,
-            // Headless renderers can't draw vector glyphs yet.
-            vector_glyph_atlas: renderer
-                .is_none()
-                .then(|| Arc::new(VectorGlyphAtlas::new(TEST_VECTOR_GLYPH_ATLAS_BYTES))),
+            vector_glyph_atlas: match &renderer {
+                Some(renderer) => renderer.vector_glyph_atlas(),
+                None => Some(Arc::new(VectorGlyphAtlas::new(
+                    TEST_VECTOR_GLYPH_ATLAS_BYTES,
+                ))),
+            },
             renderer,
             title: Default::default(),
             edited: false,

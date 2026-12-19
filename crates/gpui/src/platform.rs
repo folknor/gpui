@@ -1580,6 +1580,12 @@ pub trait PlatformHeadlessRenderer {
     /// Returns the sprite atlas used by this renderer.
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
 
+    /// Returns the atlas of glyph outlines, if this renderer can draw vector
+    /// glyphs. See [`PlatformWindow::vector_glyph_atlas`].
+    fn vector_glyph_atlas(&self) -> Option<Arc<crate::VectorGlyphAtlas>> {
+        None
+    }
+
     /// Waits for frames submitted by [`Self::render_scene`] since the last call to
     /// finish, then returns their GPU statistics. Fails with [`GpuStatsUnsupported`]
     /// when this renderer can't measure GPU work.

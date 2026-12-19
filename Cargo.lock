@@ -2514,6 +2514,7 @@ dependencies = [
  "parking_lot",
  "profiling",
  "raw-window-handle",
+ "sluggrs",
  "smallvec",
  "swash",
  "ttf-parser",

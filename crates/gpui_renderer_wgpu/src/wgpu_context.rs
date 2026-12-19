@@ -9,6 +9,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wgpu::TextureFormat;
 
+/// Caps a vector glyph atlas well above what text needs, so a device with a
+/// huge binding limit doesn't let the atlas's CPU copy grow without bound.
+/// The atlas grows to this only as glyphs arrive.
+const MAX_VECTOR_GLYPH_ATLAS_BYTES: u64 = 128 * 1024 * 1024;
+
 #[derive(Clone)]
 pub struct WgpuContext {
     pub instance: wgpu::Instance,
@@ -752,6 +757,37 @@ impl WgpuContext {
             .get_downlevel_capabilities()
             .flags
             .contains(wgpu::DownlevelFlags::VERTEX_STORAGE | wgpu::DownlevelFlags::FRAGMENT_STORAGE)
+    }
+
+    /// The most bytes a vector glyph atlas may grow to on this device, or
+    /// `None` when the device can't draw vector glyphs: the sluggrs shader
+    /// reads its atlas from a storage buffer in the vertex and fragment stages.
+    pub fn vector_glyph_atlas_bytes(&self) -> Option<u64> {
+        Self::vector_glyph_atlas_bytes_for(&self.adapter, &self.device)
+    }
+
+    pub(crate) fn vector_glyph_atlas_bytes_for(
+        adapter: &wgpu::Adapter,
+        device: &wgpu::Device,
+    ) -> Option<u64> {
+        let storage = wgpu::DownlevelFlags::VERTEX_STORAGE | wgpu::DownlevelFlags::FRAGMENT_STORAGE;
+        if !adapter.get_downlevel_capabilities().flags.contains(storage) {
+            return None;
+        }
+        let limits = device.limits();
+        if limits.max_storage_buffers_per_shader_stage == 0
+            || limits.max_storage_buffers_in_vertex_stage == 0
+            || limits.max_storage_buffers_in_fragment_stage == 0
+        {
+            return None;
+        }
+        // Whole eight-byte atlas texels.
+        let bytes = limits
+            .max_buffer_size
+            .min(limits.max_storage_buffer_binding_size)
+            .min(MAX_VECTOR_GLYPH_ATLAS_BYTES)
+            & !7;
+        (bytes > 0).then_some(bytes)
     }
 
     pub fn supports_dual_source_blending(&self) -> bool {

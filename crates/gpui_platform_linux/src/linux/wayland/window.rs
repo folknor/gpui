@@ -2126,6 +2126,15 @@ impl PlatformWindow for WaylandWindow {
             .clone()
     }
 
+    fn vector_glyph_atlas(&self) -> Option<Arc<gpui::VectorGlyphAtlas>> {
+        self.borrow()
+            .renderer
+            .as_ref()
+            .expect("the renderer is only taken when the window is dropped")
+            .vector_glyph_atlas()
+            .cloned()
+    }
+
     fn show_window_menu(&self, position: Point<Pixels>) {
         let state = self.borrow();
         let serial = state.client.get_serial(SerialKind::MousePress);
