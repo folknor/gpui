@@ -9,14 +9,105 @@ disable_toolchain = true
 [gremlins]
 disable = true
 
+[test]
+default_package = "gpui"
+debug = true
+
+# `brokkr run EXAMPLE` on dev: release is thin LTO with one codegen unit.
+[bin]
+debug = true
+
+# GPUI_LEAK_DETECTION is read by crates/gpui/build.rs. Without it, entity leak
+# assertions outside gpui's own unit tests check nothing. Every tested entry
+# sets it, so alternating between them doesn't rebuild gpui.
 [[check]]
 name = "gpui"
 packages = ["gpui"]
 features = ["test-support"]
+env = { GPUI_LEAK_DETECTION = "1" }
+harness = "nextest"
+fail_fast = false
 
 [[check]]
 name = "wgpu"
 packages = ["gpui_renderer_wgpu"]
+env = { GPUI_LEAK_DETECTION = "1" }
+harness = "nextest"
+fail_fast = false
+
+# Clippy covers every member, and the tests are those of every crate without an
+# entry of its own above. A new crate joins by itself.
+[[check]]
+name = "workspace"
+test_exclude_packages = ["gpui", "gpui_renderer_wgpu"]
+env = { GPUI_LEAK_DETECTION = "1" }
+harness = "nextest"
+fail_fast = false
+
+# The only two crates whose manifests enable doctests. They are named because
+# `cargo test --doc` ignores `doctest = false` in the others.
+[[check]]
+name = "doctests"
+packages = ["gpui", "gpui-macros"]
+env = { GPUI_LEAK_DETECTION = "1" }
+doc_only = true
+
+# Each Linux backend without the other. Only gpui_platform is selected: gpui's
+# defaults and the test-support dev-dependencies of the backend crate would
+# turn both backends on.
+[[lint_sweep]]
+name = "x11"
+packages = ["gpui_platform"]
+no_default_features = true
+features = ["x11"]
+feature_unification = "selected"
+
+[[lint_sweep]]
+name = "wayland"
+packages = ["gpui_platform"]
+no_default_features = true
+features = ["wayland"]
+feature_unification = "selected"
+
+# The benches: they require bench-support, which no other sweep gives them.
+[[lint_sweep]]
+name = "bench"
+packages = ["gpui_platform"]
+features = ["bench-support"]
+feature_unification = "selected"
+
+# gpui's optional features that no other sweep enables.
+[[lint_sweep]]
+name = "optional-features"
+packages = ["gpui"]
+features = ["hot-reload", "inspector", "stacker", "test-support"]
+
+# The next two lint other targets, on demand with `brokkr clippy --sweep NAME`.
+# Each needs its rustup target; nothing is linked. This one leaves out
+# `windows-manifest`, whose build script runs llvm-rc.
+[[lint_sweep]]
+name = "windows"
+packages = ["gpui_platform_windows"]
+no_default_features = true
+features = ["d3d11"]
+target = "x86_64-pc-windows-msvc"
+when = "off"
+
+# Without `multithreaded`, which needs atomics and a rebuilt standard library.
+[[lint_sweep]]
+name = "wasm"
+packages = ["gpui_platform_web"]
+no_default_features = true
+target = "wasm32-unknown-unknown"
+when = "off"
+
+# Each crate alone and without its dev-dependencies, as applications build it.
+# Clippy and the tests compile dev-dependencies, which enable test-support.
+[member_check]
+when = "always"
+
+# No [rustdoc]: upstream's doc comments have broken links and its CI doesn't
+# deny them, so the phase would fail on code that isn't ours.
 
 # Lints the host's nightly cargo raises on upstream's manifest, which the
 # pinned toolchain doesn't have.
