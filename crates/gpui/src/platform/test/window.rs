@@ -70,6 +70,7 @@ pub(super) struct TestWindowState {
     frame_scheduled: Rc<Cell<bool>>,
     next_draw_outcome: Option<DrawOutcome>,
     draw_count: usize,
+    a11y_tree_update_count: usize,
     input_handler: Option<PlatformInputHandler>,
     text_input_configurations: Vec<TextInputConfiguration>,
     text_input_state_changes: Vec<TextInputStateChange>,
@@ -213,6 +214,7 @@ impl TestWindow {
             frame_scheduled: Rc::default(),
             next_draw_outcome: None,
             draw_count: 0,
+            a11y_tree_update_count: 0,
             input_handler: None,
             text_input_configurations: Vec::new(),
             text_input_state_changes: Vec::new(),
@@ -283,6 +285,12 @@ impl TestWindow {
     #[cfg(all(test, feature = "profiler"))]
     pub(crate) fn set_next_draw_outcome(&self, outcome: DrawOutcome) {
         self.0.lock().next_draw_outcome = Some(outcome);
+    }
+
+    /// How many trees the window sent to its accessibility adapter.
+    #[cfg(test)]
+    pub(crate) fn a11y_tree_update_count(&self) -> usize {
+        self.0.lock().a11y_tree_update_count
     }
 
     /// Applies an application's request to change the window's geometry and
@@ -368,6 +376,10 @@ impl TestWindow {
 impl PlatformWindow for TestWindow {
     fn a11y_init(&self, callbacks: crate::A11yCallbacks) {
         self.0.lock().a11y_callbacks = Some(callbacks);
+    }
+
+    fn a11y_tree_update(&self, _tree_update: accesskit::TreeUpdate) {
+        self.0.lock().a11y_tree_update_count += 1;
     }
 
     fn visual_viewport_bounds(&self) -> Bounds<Pixels> {

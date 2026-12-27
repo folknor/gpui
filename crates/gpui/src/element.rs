@@ -952,7 +952,7 @@ fn prepare_inspector_id(
 /// Converts logical bounds to device-pixel accessibility edges, rounding each edge.
 /// Some accessibility bridges truncate node bounds to whole pixels, so an edge a hair
 /// under a device pixel would otherwise land one pixel short.
-fn a11y_device_rect(bounds: Bounds<Pixels>, scale: f32) -> accesskit::Rect {
+pub(crate) fn a11y_device_rect(bounds: Bounds<Pixels>, scale: f32) -> accesskit::Rect {
     let edge = |value: f32| crate::util::round_to_device_pixel(value, scale) as f64;
     accesskit::Rect {
         x0: edge(bounds.origin.x.0),
