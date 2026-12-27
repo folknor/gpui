@@ -1908,6 +1908,16 @@ impl PlatformWindow for X11Window {
         gpui::DrawOutcome::Presented
     }
 
+    fn readback(&self, scene: &Scene) -> anyhow::Result<gpui::FrameReadback> {
+        let mut state = self.0.state.borrow_mut();
+        let background = state.background_appearance;
+        state
+            .renderer
+            .as_mut()
+            .context("the window's renderer was dropped")?
+            .readback(scene, background)
+    }
+
     #[cfg(feature = "test-support")]
     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<gpui::BgraImage> {
         let mut state = self.0.state.borrow_mut();

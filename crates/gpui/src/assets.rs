@@ -149,6 +149,16 @@ impl BgraImage {
         self.pixels
     }
 
+    /// Reorders the pixels to RGBA8 in place, for encoders that expect it.
+    /// Returns the width and height in device pixels with them.
+    pub fn into_rgba(self) -> (u32, u32, Vec<u8>) {
+        let Self { size, mut pixels } = self;
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        (size.width.into(), size.height.into(), pixels)
+    }
+
     /// Converts the premultiplied BGRA8 output of a transparent render target in place.
     pub fn from_premultiplied_bgra(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self> {
         let mut image = Self::from_bgra(width, height, pixels)?;
@@ -308,6 +318,12 @@ mod tests {
         assert_eq!(image.pixels(), &[[48, 96, 255, 85], [0; 4], [1, 2, 3, 255]]);
         let pixels = image.into_bytes();
         assert_eq!(pixels.as_ptr(), ptr);
+    }
+
+    #[test]
+    fn rgba_swaps_red_and_blue_only() {
+        let image = BgraImage::from_bgra(2, 1, vec![1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        assert_eq!(image.into_rgba(), (2, 1, vec![3, 2, 1, 4, 7, 6, 5, 8]));
     }
 
     #[test]

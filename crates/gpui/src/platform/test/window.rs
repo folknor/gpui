@@ -763,6 +763,16 @@ impl PlatformWindow for TestWindow {
         DrawOutcome::Presented
     }
 
+    fn readback(&self, scene: &Scene) -> anyhow::Result<crate::FrameReadback> {
+        let mut state = self.0.lock();
+        let device_size: Size<DevicePixels> =
+            state.bounds.size.to_device_pixels(state.scale_factor);
+        match &mut state.renderer {
+            Some(renderer) => renderer.readback_scene(scene, device_size),
+            None => anyhow::bail!("readback not available: no HeadlessRenderer configured"),
+        }
+    }
+
     fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
         self.0.lock().sprite_atlas.clone()
     }

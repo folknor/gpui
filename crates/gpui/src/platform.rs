@@ -1352,6 +1352,11 @@ pub enum DrawOutcome {
     Deferred,
 }
 
+/// Waits for the GPU to finish the picture that [`crate::Window::readback`] started, and
+/// returns its width and height in device pixels and its tightly packed, straight-alpha
+/// RGBA8 pixels in top-to-bottom row order. Run it off the main thread.
+pub type FrameReadback = Box<dyn FnOnce() -> Result<(u32, u32, Vec<u8>)> + Send>;
+
 #[expect(missing_docs)]
 pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     // region: Shared
@@ -1461,6 +1466,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
 
     fn draw(&self, scene: &Scene) -> DrawOutcome;
+    /// Renders `scene` offscreen without presenting it, for [`crate::Window::readback`].
+    /// Fails if the picture would lack something the scene contains.
+    fn readback(&self, _scene: &Scene) -> Result<FrameReadback> {
+        anyhow::bail!("reading a window's picture back is not supported on this platform")
+    }
     fn schedule_frame(&self) {}
     fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas>;
     /// The atlas of glyph outlines, for windows whose renderer can draw
@@ -1714,6 +1724,17 @@ pub trait PlatformHeadlessRenderer {
         scene: &Scene,
         size: Size<DevicePixels>,
     ) -> Result<crate::BgraImage>;
+
+    /// Render a scene like [`PlatformWindow::readback`] does. By default, this
+    /// has already waited for the GPU when it returns.
+    fn readback_scene(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+    ) -> Result<FrameReadback> {
+        let image = self.render_scene_to_image(scene, size)?;
+        Ok(Box::new(move || Ok(image.into_rgba())))
+    }
 
     /// Render a scene to an offscreen target without reading the result back.
     ///

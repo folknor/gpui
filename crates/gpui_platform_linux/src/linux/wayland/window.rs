@@ -2094,6 +2094,23 @@ impl PlatformWindow for WaylandWindow {
         self.0.schedule_frame();
     }
 
+    fn readback(&self, scene: &Scene) -> anyhow::Result<gpui::FrameReadback> {
+        use anyhow::Context as _;
+
+        let mut state = self.borrow_mut();
+        // Client-side decorations leave the edges of an opaque window transparent.
+        let background = if state.is_transparent() {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        };
+        state
+            .renderer
+            .as_mut()
+            .context("the window's renderer was dropped")?
+            .readback(scene, background)
+    }
+
     #[cfg(feature = "test-support")]
     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<gpui::BgraImage> {
         use anyhow::Context as _;

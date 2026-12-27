@@ -233,7 +233,7 @@ struct WgpuRendererCore {
     /// draws again; the renderer turns it into a redraw request.
     vector_glyphs_need_redraw: bool,
     /// The format the pipelines draw into, for creating offscreen render targets.
-    #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+    #[cfg(not(target_family = "wasm"))]
     target_format: wgpu::TextureFormat,
     max_texture_size: u32,
 }
@@ -1182,37 +1182,48 @@ impl WgpuRenderer {
         scene: &Scene,
         background: gpui::WindowBackgroundAppearance,
     ) -> Result<gpui::BgraImage> {
-        anyhow::ensure!(
-            !self.device_lost(),
-            "render_to_image unavailable while recovering from a lost device"
-        );
-        let opaque = background == gpui::WindowBackgroundAppearance::Opaque;
-        let clear_color = if opaque {
-            wgpu::Color::BLACK
-        } else {
-            wgpu::Color::TRANSPARENT
-        };
-        let size = self.viewport_size();
-        let core = self
-            .core_mut()
-            .context("render_to_image unavailable without GPU resources")?;
-        let target = core.create_render_target(size);
-        let pixels = core
-            .render_frame(scene, &target.view, size, clear_color, None)
-            .and_then(|()| core.read_render_target(&target));
-        // A GPU error explains a failed readback, so report it first.
+        let image = self
+            .start_readback(scene, background)
+            .and_then(PendingReadback::finish);
+        // Report errors from before the readback too, such as a failed pipeline.
         if let Some(error) = self
             .device_errors
             .observe_error(&mut self.observed_error_generation)
         {
             anyhow::bail!("GPU error while rendering to an image: {error}");
         }
-        let pixels = pixels?;
-        if opaque {
-            gpui::BgraImage::from_bgra(pixels.width, pixels.height, pixels.bytes)
-        } else {
-            gpui::BgraImage::from_premultiplied_bgra(pixels.width, pixels.height, pixels.bytes)
-        }
+        image
+    }
+
+    /// Renders `scene` like [`Self::draw`] does, but into an offscreen texture that the
+    /// returned closure reads back on whichever thread calls it. Presents nothing.
+    ///
+    /// Fails if the picture would lack the scene's vector glyphs. Sprites of a scene from
+    /// before a device recovery are missing without an error, so draw the window first.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn readback(
+        &mut self,
+        scene: &Scene,
+        background: gpui::WindowBackgroundAppearance,
+    ) -> Result<gpui::FrameReadback> {
+        Ok(self.start_readback(scene, background)?.into_frame_readback())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn start_readback(
+        &mut self,
+        scene: &Scene,
+        background: gpui::WindowBackgroundAppearance,
+    ) -> Result<PendingReadback> {
+        anyhow::ensure!(
+            !self.device_lost(),
+            "can't read a window back while it recovers from a lost GPU device"
+        );
+        let size = self.viewport_size();
+        let errors = Arc::clone(&self.device_errors);
+        self.core_mut()
+            .context("can't read a window back without GPU resources")?
+            .start_readback(scene, size, background, errors)
     }
 
     pub fn draw(&mut self, scene: &Scene) -> bool {
@@ -1446,7 +1457,7 @@ impl WgpuRendererCore {
             depth_texture: None,
             vector_glyphs,
             vector_glyphs_need_redraw: false,
-            #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+            #[cfg(not(target_family = "wasm"))]
             target_format,
             max_texture_size,
         }
@@ -1469,7 +1480,7 @@ impl WgpuRendererCore {
         surface_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
     ) {
-        #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+        #[cfg(not(target_family = "wasm"))]
         {
             self.target_format = surface_format;
         }
@@ -1490,14 +1501,7 @@ impl WgpuRendererCore {
         &mut self.resources
     }
 
-    fn render_frame(
-        &mut self,
-        scene: &Scene,
-        target_view: &wgpu::TextureView,
-        size: Size<DevicePixels>,
-        clear_color: wgpu::Color,
-        queries: Option<&mut (dyn FrameQueries + 'static)>,
-    ) -> Result<()> {
+    fn check_target_size(&self, size: Size<DevicePixels>) -> Result<()> {
         anyhow::ensure!(
             size.width.0 > 0 && size.height.0 > 0,
             "invalid render target size: {size:?}"
@@ -1508,6 +1512,18 @@ impl WgpuRendererCore {
             "render target size {size:?} exceeds maximum texture dimension {}",
             self.max_texture_size
         );
+        Ok(())
+    }
+
+    fn render_frame(
+        &mut self,
+        scene: &Scene,
+        target_view: &wgpu::TextureView,
+        size: Size<DevicePixels>,
+        clear_color: wgpu::Color,
+        queries: Option<&mut (dyn FrameQueries + 'static)>,
+    ) -> Result<()> {
+        self.check_target_size(size)?;
 
         self.atlas.before_frame();
 
@@ -2463,7 +2479,7 @@ impl WgpuRenderer {
     }
 }
 
-#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+#[cfg(not(target_family = "wasm"))]
 struct OffscreenRenderTarget {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -2480,17 +2496,109 @@ impl OffscreenRenderTarget {
 }
 
 /// Pixels copied out of an [`OffscreenRenderTarget`], in BGRA order without row padding.
-#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+#[cfg(not(target_family = "wasm"))]
 struct BgraPixels {
     width: u32,
     height: u32,
     bytes: Vec<u8>,
 }
 
-#[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+/// A scene the GPU is drawing offscreen, to be read back on any thread.
+#[cfg(not(target_family = "wasm"))]
+struct PendingReadback {
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    texture: wgpu::Texture,
+    background: gpui::WindowBackgroundAppearance,
+    errors: Arc<DeviceErrorState>,
+    /// The device's error generation before the scene was drawn.
+    error_generation: u64,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl PendingReadback {
+    /// Blocks until the GPU has drawn the scene, then copies its pixels.
+    fn finish(self) -> Result<gpui::BgraImage> {
+        let Self {
+            device,
+            queue,
+            texture,
+            background,
+            errors,
+            mut error_generation,
+        } = self;
+        let pixels = read_texture(&device, &queue, &texture);
+        // A GPU error explains a failed readback, so report it first.
+        anyhow::ensure!(
+            !errors.device_lost(),
+            "the GPU device was lost during a readback"
+        );
+        if let Some(error) = errors.observe_error(&mut error_generation) {
+            anyhow::bail!("GPU error during a readback: {error}");
+        }
+        let BgraPixels {
+            width,
+            height,
+            bytes,
+        } = pixels?;
+        if background == gpui::WindowBackgroundAppearance::Opaque {
+            gpui::BgraImage::from_bgra(width, height, bytes)
+        } else {
+            gpui::BgraImage::from_premultiplied_bgra(width, height, bytes)
+        }
+    }
+
+    fn into_frame_readback(self) -> gpui::FrameReadback {
+        Box::new(move || Ok(self.finish()?.into_rgba()))
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 impl WgpuRendererCore {
+    /// Submits `scene` for drawing into a texture of its own.
+    fn start_readback(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+        background: gpui::WindowBackgroundAppearance,
+        errors: Arc<DeviceErrorState>,
+    ) -> Result<PendingReadback> {
+        anyhow::ensure!(
+            self.vector_glyphs.is_some() || scene.vector_glyphs.is_empty(),
+            "this GPU can't draw the scene's vector glyphs"
+        );
+        let clear_color = if background == gpui::WindowBackgroundAppearance::Opaque {
+            wgpu::Color::BLACK
+        } else {
+            wgpu::Color::TRANSPARENT
+        };
+        self.check_target_size(size)?;
+        let error_generation = errors.current_generation();
+        let target = self.create_render_target(size);
+
+        // Tell this frame's skipped glyphs from an earlier frame's, whose redraw request
+        // has to outlive the readback.
+        let redraw_requested = std::mem::take(&mut self.vector_glyphs_need_redraw);
+        let rendered = self.render_frame(scene, &target.view, size, clear_color, None);
+        let glyphs_skipped = self.vector_glyphs_need_redraw;
+        self.vector_glyphs_need_redraw |= redraw_requested;
+        rendered?;
+        anyhow::ensure!(
+            !glyphs_skipped,
+            "the window has to be drawn again before its text can be read back"
+        );
+        Ok(PendingReadback {
+            device: Arc::clone(&self.resources.device),
+            queue: Arc::clone(&self.resources.queue),
+            texture: target.texture,
+            background,
+            errors,
+            error_generation,
+        })
+    }
+
     /// Creates a texture that this renderer's pipelines can draw into and
-    /// [`Self::read_render_target`] can read.
+    /// [`read_texture`] can read.
     fn create_render_target(&self, size: Size<DevicePixels>) -> OffscreenRenderTarget {
         let texture = self
             .resources
@@ -2513,110 +2621,112 @@ impl WgpuRendererCore {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         OffscreenRenderTarget { texture, view }
     }
+}
 
-    /// Copies `target` back to the CPU, blocking until the GPU has drawn it. Dimensions come
-    /// from the texture itself, so the copy can never disagree with what was rendered.
-    fn read_render_target(&self, target: &OffscreenRenderTarget) -> anyhow::Result<BgraPixels> {
-        let swap_red_and_blue = match target.texture.format() {
-            wgpu::TextureFormat::Bgra8Unorm => false,
-            wgpu::TextureFormat::Rgba8Unorm => true,
-            format => anyhow::bail!("reading back {format:?} render targets is not supported"),
-        };
-        let device = &self.resources.device;
-        let width = target.texture.width();
-        let height = target.texture.height();
-        let bytes_per_row = width
-            .checked_mul(4)
-            .context("render target row size overflowed")?;
-        let padded_bytes_per_row = bytes_per_row
-            .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            .context("padded render target row size overflowed")?;
-        let buffer_size = u64::from(padded_bytes_per_row)
-            .checked_mul(u64::from(height))
-            .context("readback buffer size overflowed")?;
-        anyhow::ensure!(
-            buffer_size <= device.limits().max_buffer_size,
-            "readback buffer size {buffer_size} exceeds maximum buffer size {}",
-            device.limits().max_buffer_size
-        );
-        let readback_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback_buffer"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("readback_encoder"),
-        });
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &target.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
+/// Copies `texture` back to the CPU, blocking until the GPU has drawn it. Dimensions come
+/// from the texture itself, so the copy can never disagree with what was rendered.
+#[cfg(not(target_family = "wasm"))]
+fn read_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+) -> anyhow::Result<BgraPixels> {
+    let swap_red_and_blue = match texture.format() {
+        wgpu::TextureFormat::Bgra8Unorm => false,
+        wgpu::TextureFormat::Rgba8Unorm => true,
+        format => anyhow::bail!("reading back {format:?} render targets is not supported"),
+    };
+    let width = texture.width();
+    let height = texture.height();
+    let bytes_per_row = width
+        .checked_mul(4)
+        .context("render target row size overflowed")?;
+    let padded_bytes_per_row = bytes_per_row
+        .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+        .context("padded render target row size overflowed")?;
+    let buffer_size = u64::from(padded_bytes_per_row)
+        .checked_mul(u64::from(height))
+        .context("readback buffer size overflowed")?;
+    anyhow::ensure!(
+        buffer_size <= device.limits().max_buffer_size,
+        "readback buffer size {buffer_size} exceeds maximum buffer size {}",
+        device.limits().max_buffer_size
+    );
+    let readback_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback_buffer"),
+        size: buffer_size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("readback_encoder"),
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback_buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_bytes_per_row),
+                rows_per_image: Some(height),
             },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback_buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded_bytes_per_row),
-                    rows_per_image: Some(height),
-                },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        let submission = self
-            .resources
-            .queue
-            .submit(std::iter::once(encoder.finish()))
-            .context("readback submission did not start")?;
-        let (sender, receiver) = std::sync::mpsc::channel();
-        readback_buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                if sender.send(result).is_err() {
-                    log::error!("Readback receiver was dropped before mapping completed");
-                }
-            });
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: Some(std::time::Duration::from_secs(30)),
-            })
-            .context("waiting for offscreen rendering")?;
-        receiver
-            .recv_timeout(std::time::Duration::from_secs(30))
-            .context("receiving the readback mapping result")?
-            .context("mapping the readback buffer")?;
-
-        let mapped_data = readback_buffer.slice(..).get_mapped_range()?;
-        let pixel_capacity = usize::try_from(u64::from(bytes_per_row) * u64::from(height))
-            .context("image size exceeds addressable memory")?;
-        let mut bytes = Vec::with_capacity(pixel_capacity);
-        for row in mapped_data
-            .chunks_exact(padded_bytes_per_row as usize)
-            .take(height as usize)
-        {
-            bytes.extend_from_slice(&row[..bytes_per_row as usize]);
-        }
-        drop(mapped_data);
-        readback_buffer.unmap();
-
-        if swap_red_and_blue {
-            for pixel in bytes.chunks_exact_mut(4) {
-                pixel.swap(0, 2);
-            }
-        }
-        Ok(BgraPixels {
+        },
+        wgpu::Extent3d {
             width,
             height,
-            bytes,
+            depth_or_array_layers: 1,
+        },
+    );
+    let submission = queue
+        .submit(std::iter::once(encoder.finish()))
+        .context("readback submission did not start")?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    readback_buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            if sender.send(result).is_err() {
+                log::error!("Readback receiver was dropped before mapping completed");
+            }
+        });
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(std::time::Duration::from_secs(30)),
         })
+        .context("waiting for offscreen rendering")?;
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .context("receiving the readback mapping result")?
+        .context("mapping the readback buffer")?;
+
+    let mapped_data = readback_buffer.slice(..).get_mapped_range()?;
+    let pixel_capacity = usize::try_from(u64::from(bytes_per_row) * u64::from(height))
+        .context("image size exceeds addressable memory")?;
+    let mut bytes = Vec::with_capacity(pixel_capacity);
+    for row in mapped_data
+        .chunks_exact(padded_bytes_per_row as usize)
+        .take(height as usize)
+    {
+        bytes.extend_from_slice(&row[..bytes_per_row as usize]);
     }
+    drop(mapped_data);
+    readback_buffer.unmap();
+
+    if swap_red_and_blue {
+        for pixel in bytes.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+    }
+    Ok(BgraPixels {
+        width,
+        height,
+        bytes,
+    })
 }
 
 #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
@@ -2956,7 +3066,8 @@ impl WgpuHeadlessRenderer {
             .render_target
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?;
-        let pixels = self.core.read_render_target(target);
+        let resources = self.core.resources();
+        let pixels = read_texture(&resources.device, &resources.queue, &target.texture);
         // A GPU error explains a failed readback, so report it first.
         self.check_gpu_errors()?;
         let pixels = pixels?;
@@ -2973,6 +3084,22 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
     ) -> anyhow::Result<gpui::BgraImage> {
         self.render(scene, size, false)?;
         self.read_image()
+    }
+
+    fn readback_scene(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+    ) -> anyhow::Result<gpui::FrameReadback> {
+        self.check_gpu_errors()?;
+        let errors = Arc::clone(self.context.errors());
+        let readback = self.core.start_readback(
+            scene,
+            size,
+            gpui::WindowBackgroundAppearance::Opaque,
+            errors,
+        )?;
+        Ok(readback.into_frame_readback())
     }
 
     fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {
@@ -3129,49 +3256,48 @@ mod tests {
         gpui::font("IBM Plex Sans")
     }
 
-    /// Renders `text` unwrapped in 32px `font`, colored `color`, inside
-    /// a white box `width` logical pixels wide that clips it, in a 120x48
-    /// window with a scale factor of two. Returns the screenshot and how many glyphs the
-    /// frame drew as vectors.
+    /// Draws `text` unwrapped in 32px `font`, colored `color`, inside a white
+    /// box `width` logical pixels wide that clips it.
     #[cfg(all(target_os = "linux", feature = "test-support"))]
-    fn render_text(
-        glyph_rendering: gpui::GlyphRendering,
+    #[derive(Clone)]
+    struct Text {
         text: &'static str,
         font: gpui::Font,
         color: Hsla,
         width: f32,
-    ) -> anyhow::Result<(gpui::BgraImage, usize)> {
-        use gpui::{
-            AppContext as _, ParentElement as _, PlatformTextSystem as _, Styled as _,
-            TestAppContext, px,
-        };
+    }
 
-        struct Text {
-            text: &'static str,
-            font: gpui::Font,
-            color: Hsla,
-            width: f32,
-        }
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    impl gpui::Render for Text {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _, px};
 
-        impl gpui::Render for Text {
-            fn render(
-                &mut self,
-                _: &mut gpui::Window,
-                _: &mut gpui::Context<Self>,
-            ) -> impl gpui::IntoElement {
-                gpui::div().size_full().bg(gpui::white()).child(
-                    gpui::div()
-                        .w(px(self.width))
-                        .h_full()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .font(self.font.clone())
-                        .text_size(px(32.))
-                        .text_color(self.color)
-                        .child(self.text),
-                )
-            }
+            gpui::div().size_full().bg(gpui::white()).child(
+                gpui::div()
+                    .w(px(self.width))
+                    .h_full()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .font(self.font.clone())
+                    .text_size(px(32.))
+                    .text_color(self.color)
+                    .child(self.text),
+            )
         }
+    }
+
+    /// Opens a 120x48 window with a scale factor of two on `renderer`.
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    fn open_text_window(
+        renderer: impl Fn() -> anyhow::Result<Box<dyn PlatformHeadlessRenderer>> + 'static,
+        glyph_rendering: gpui::GlyphRendering,
+        text: Text,
+    ) -> anyhow::Result<(gpui::TestAppContext, gpui::AnyWindowHandle)> {
+        use gpui::{AppContext as _, PlatformTextSystem as _, TestAppContext, px};
 
         let text_system = Arc::new(crate::CosmicTextSystem::new_without_system_fonts(
             "IBM Plex Sans",
@@ -3180,27 +3306,228 @@ mod tests {
             std::borrow::Cow::Borrowed(IBM_PLEX),
             std::borrow::Cow::Borrowed(VARIABLE),
         ])?;
-        let mut cx = TestAppContext::builder()
+        let cx = TestAppContext::builder()
             .with_text_system(text_system)
-            .with_renderer_factory(|| {
-                WgpuHeadlessRenderer::new()
-                    .map(|renderer| Some(Box::new(renderer) as Box<dyn PlatformHeadlessRenderer>))
-            })
+            .with_renderer_factory(move || renderer().map(Some))
             .build();
         cx.update(|cx| cx.set_glyph_rendering(glyph_rendering));
         let window = cx.open_headless_window(gpui::size(px(120.), px(48.)), |_, cx| {
-            cx.new(|_| Text {
+            cx.new(|_| text)
+        })?;
+        Ok((cx, window.into()))
+    }
+
+    /// Returns a screenshot of [`Text`] in a window and how many glyphs the frame drew as
+    /// vectors.
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    fn render_text(
+        glyph_rendering: gpui::GlyphRendering,
+        text: &'static str,
+        font: gpui::Font,
+        color: Hsla,
+        width: f32,
+    ) -> anyhow::Result<(gpui::BgraImage, usize)> {
+        use gpui::AppContext as _;
+
+        let (mut cx, window) = open_text_window(
+            || Ok(Box::new(WgpuHeadlessRenderer::new()?)),
+            glyph_rendering,
+            Text {
                 text,
                 font,
                 color,
                 width,
-            })
-        })?;
-        let vector_glyphs = cx.update_window(window.into(), |_, window, cx| {
+            },
+        )?;
+        let vector_glyphs = cx.update_window(window, |_, window, cx| {
             window.draw(cx).clear(cx);
             window.rendered_scene().vector_glyphs.len()
         })?;
-        Ok((cx.capture_screenshot(window.into())?, vector_glyphs))
+        Ok((cx.capture_screenshot(window)?, vector_glyphs))
+    }
+
+    /// A headless renderer the test can reach while its window uses it.
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    #[derive(Clone)]
+    struct SharedRenderer(Rc<RefCell<WgpuHeadlessRenderer>>);
+
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    impl SharedRenderer {
+        fn new() -> anyhow::Result<Self> {
+            Ok(Self(Rc::new(RefCell::new(WgpuHeadlessRenderer::new()?))))
+        }
+
+        /// Replaces the GPU resources and empties the atlas, as [`WgpuRenderer::recover`]
+        /// does after a lost device.
+        fn recover(&self) {
+            let renderer = &mut *self.0.borrow_mut();
+            let WgpuRendererCore {
+                atlas,
+                target_format,
+                ..
+            } = &renderer.core;
+            atlas.handle_device_lost(&renderer.context);
+            renderer.core = WgpuRendererCore::new(
+                &renderer.context,
+                atlas.clone(),
+                renderer.core.vector_glyph_atlas(),
+                *target_format,
+                wgpu::CompositeAlphaMode::Opaque,
+            );
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    impl PlatformHeadlessRenderer for SharedRenderer {
+        fn render_scene_to_image(
+            &mut self,
+            scene: &Scene,
+            size: Size<DevicePixels>,
+        ) -> anyhow::Result<gpui::BgraImage> {
+            self.0.borrow_mut().render_scene_to_image(scene, size)
+        }
+
+        fn readback_scene(
+            &mut self,
+            scene: &Scene,
+            size: Size<DevicePixels>,
+        ) -> anyhow::Result<gpui::FrameReadback> {
+            self.0.borrow_mut().readback_scene(scene, size)
+        }
+
+        fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {
+            self.0.borrow_mut().render_scene(scene, size)
+        }
+
+        fn sprite_atlas(&self) -> Rc<dyn gpui::PlatformAtlas> {
+            self.0.borrow().sprite_atlas()
+        }
+
+        fn vector_glyph_atlas(&self) -> Option<Arc<VectorGlyphAtlas>> {
+            self.0.borrow().vector_glyph_atlas()
+        }
+    }
+
+    /// Reads a readback's pixels on another thread, as applications should.
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    fn finish_on_another_thread(
+        readback: gpui::FrameReadback,
+    ) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+        std::thread::spawn(readback)
+            .join()
+            .map_err(|_| anyhow::anyhow!("the readback panicked"))?
+    }
+
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    fn slug() -> Text {
+        Text {
+            text: "Slug",
+            font: plex(),
+            color: gpui::red(),
+            width: 120.,
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    #[test]
+    fn a_readback_finishes_on_another_thread_and_leaves_the_window_as_it_was()
+    -> anyhow::Result<()> {
+        use gpui::AppContext as _;
+
+        for glyph_rendering in [gpui::GlyphRendering::Sprites, gpui::GlyphRendering::Vector] {
+            let renderer = SharedRenderer::new()?;
+            let (mut cx, window) = open_text_window(
+                move || Ok(Box::new(renderer.clone())),
+                glyph_rendering,
+                slug(),
+            )?;
+            let screenshot = cx.capture_screenshot(window)?;
+            let readback = cx.update_window(window, |_, window, cx| window.readback(cx))??;
+            // Drawing again before the pixels are copied must not change the picture.
+            cx.update_window(window, |view, window, cx| {
+                view.downcast::<Text>()
+                    .expect("the root is the text")
+                    .update(cx, |text, cx| {
+                        text.text = "";
+                        cx.notify();
+                    });
+                window.draw(cx).clear(cx);
+            })?;
+            assert!(ink_bounds(&cx.capture_screenshot(window)?).is_none());
+
+            assert!(ink_bounds(&screenshot).is_some());
+            assert!(
+                finish_on_another_thread(readback)? == screenshot.into_rgba(),
+                "the {glyph_rendering:?} picture changed"
+            );
+        }
+        Ok(())
+    }
+
+    /// After device recovery the atlases are empty, and the last scene still points into
+    /// them.
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    #[test]
+    fn a_readback_after_device_recovery_has_the_text() -> anyhow::Result<()> {
+        use gpui::AppContext as _;
+
+        for glyph_rendering in [gpui::GlyphRendering::Sprites, gpui::GlyphRendering::Vector] {
+            let renderer = SharedRenderer::new()?;
+            let (mut cx, window) = open_text_window(
+                {
+                    let renderer = renderer.clone();
+                    move || Ok(Box::new(renderer.clone()))
+                },
+                glyph_rendering,
+                slug(),
+            )?;
+            let screenshot = cx.capture_screenshot(window)?;
+            assert!(ink_bounds(&screenshot).is_some());
+
+            renderer.recover();
+            let readback = cx.update_window(window, |_, window, cx| window.readback(cx))??;
+            assert!(
+                finish_on_another_thread(readback)? == screenshot.into_rgba(),
+                "the {glyph_rendering:?} picture changed"
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    #[test]
+    fn a_readback_without_the_scenes_vector_glyphs_fails() -> anyhow::Result<()> {
+        use gpui::AppContext as _;
+
+        let renderer = SharedRenderer::new()?;
+        let (mut cx, window) = open_text_window(
+            {
+                let renderer = renderer.clone();
+                move || Ok(Box::new(renderer.clone()))
+            },
+            gpui::GlyphRendering::Vector,
+            slug(),
+        )?;
+        cx.capture_screenshot(window)?;
+        let size = device_size(240, 96);
+        cx.update_window(window, |_, window, _| {
+            let scene = window.rendered_scene();
+            assert!(!scene.vector_glyphs.is_empty());
+            assert!(renderer.clone().readback_scene(scene, size).is_ok());
+
+            // The outlines aren't on the new device until the window draws again.
+            renderer.recover();
+            assert!(renderer.clone().readback_scene(scene, size).is_err());
+            assert!(
+                renderer.0.borrow().core.vector_glyphs_need_redraw,
+                "the window still has to draw again"
+            );
+
+            // A device that can't draw vector glyphs at all.
+            renderer.0.borrow_mut().core.vector_glyphs = None;
+            assert!(renderer.clone().readback_scene(scene, size).is_err());
+        })?;
+        Ok(())
     }
 
     /// How far each pixel is from the white background, summed over channels.
