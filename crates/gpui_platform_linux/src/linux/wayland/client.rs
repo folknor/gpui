@@ -365,6 +365,8 @@ pub(crate) struct WaylandClientState {
     pub(super) gpu_context: GpuContext,
     pub(super) compositor_gpu: Option<CompositorGpuHint>,
     wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
+    /// The registry name of `wl_seat`, or `None` once the compositor has removed it.
+    seat_global: Option<u32>,
     wl_pointer: Option<wl_pointer::WlPointer>,
     pinch_gesture: Option<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1>,
     pinch_scale: f32,
@@ -1082,7 +1084,7 @@ impl WaylandConnection {
             .context("failed to initialize Wayland registry")?;
         let qh = event_queue.handle();
 
-        let mut seat: Option<wl_seat::WlSeat> = None;
+        let mut seat: Option<(u32, wl_seat::WlSeat)> = None;
         #[allow(clippy::mutable_key_type)]
         let mut in_progress_outputs = FxHashMap::default();
         #[allow(clippy::mutable_key_type)]
@@ -1091,13 +1093,14 @@ impl WaylandConnection {
         globals.contents().with_list(|list| -> anyhow::Result<()> {
             for global in list {
                 match &global.interface[..] {
-                    "wl_seat" => {
-                        seat = Some(globals.registry().bind::<wl_seat::WlSeat, _, _>(
+                    "wl_seat" if seat.is_none() => {
+                        let bound_seat = globals.registry().bind::<wl_seat::WlSeat, _, _>(
                             global.name,
                             wl_seat_version(global.version)?,
                             &qh,
                             (),
-                        ));
+                        );
+                        seat = Some((global.name, bound_seat));
                     }
                     "wl_output" => {
                         let output = globals.registry().bind::<wl_output::WlOutput, _, _>(
@@ -1121,7 +1124,7 @@ impl WaylandConnection {
 
         let (frame_ping, frame_ping_source) =
             calloop::ping::make_ping().context("failed to create Wayland frame ping")?;
-        let seat = seat.context("Wayland compositor does not provide wl_seat")?;
+        let (seat_global, seat) = seat.context("Wayland compositor does not provide wl_seat")?;
         let foreground_executor = common.borrow().foreground_executor.clone();
         let background_executor = foreground_executor.background_executor();
         let globals = Globals::new(
@@ -1151,6 +1154,7 @@ impl WaylandConnection {
             gpu_context,
             compositor_gpu,
             wl_seat: seat,
+            seat_global: Some(seat_global),
             wl_pointer: None,
             wl_keyboard: None,
             pinch_gesture: None,
@@ -1728,7 +1732,9 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                 interface,
                 version,
             } => match &interface[..] {
-                "wl_seat" => {
+                // The keyboard, pointer and clipboard all belong to one seat. A seat added
+                // later may have no devices, so it only takes over once ours is gone.
+                "wl_seat" if state.seat_global.is_none() => {
                     let Ok(version) = wl_seat_version(version) else {
                         log::error!("ignoring wl_seat below the required version");
                         return;
@@ -1740,7 +1746,26 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                         wl_keyboard.release();
                     }
                     state.wl_seat.release();
-                    state.wl_seat = registry.bind::<wl_seat::WlSeat, _, _>(name, version, qh, ());
+                    let seat = registry.bind::<wl_seat::WlSeat, _, _>(name, version, qh, ());
+                    if let Some(data_device) = state.data_device.take() {
+                        data_device.release();
+                    }
+                    if let Some(primary_selection) = state.primary_selection.take() {
+                        primary_selection.destroy();
+                    }
+                    state.data_device = state
+                        .globals
+                        .data_device_manager
+                        .as_ref()
+                        .map(|manager| manager.get_data_device(&seat, qh, ()));
+                    state.primary_selection = state
+                        .globals
+                        .primary_selection_manager
+                        .as_ref()
+                        .map(|manager| manager.get_device(&seat, qh, ()));
+                    state.globals.seat = seat.clone();
+                    state.wl_seat = seat;
+                    state.seat_global = Some(name);
                 }
                 "wl_output" => {
                     let Ok(version) = wl_output_version(version) else {
@@ -1758,6 +1783,10 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                 _ => {}
             },
             wl_registry::Event::GlobalRemove { name } => {
+                if state.seat_global == Some(name) {
+                    state.seat_global = None;
+                    return;
+                }
                 let Some(id) = state.output_globals.remove(&name) else {
                     return;
                 };
@@ -3344,7 +3373,13 @@ impl Dispatch<XdgDialogV1, ()> for WaylandClientStatePtr {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, fs::OpenOptions, io::Write as _};
+    use std::{
+        cell::Cell,
+        fs::OpenOptions,
+        io::{Read as _, Write as _},
+    };
+
+    use calloop::EventLoop;
 
     use super::*;
 
@@ -3495,6 +3530,157 @@ mod tests {
                 "{trailing_nul_bytes} NUL bytes"
             );
         }
+    }
+
+    const FAKE_GLOBALS: [(u32, &str, u32); 6] = [
+        (1, "wl_compositor", 6),
+        (2, "wl_shm", 1),
+        (3, "xdg_wm_base", 1),
+        (4, "wl_data_device_manager", 3),
+        (10, "wl_seat", 5),
+        (11, "wl_seat", 5),
+    ];
+
+    /// The compositor's end of a Wayland connection. It announces [`FAKE_GLOBALS`] and answers
+    /// `sync`, reports which globals the client binds, and ignores every other request.
+    struct FakeCompositor {
+        stream: UnixStream,
+        /// The name of each bound global and the ID of the object the client made for it.
+        binds: std::sync::mpsc::Receiver<(u32, u32)>,
+    }
+
+    impl FakeCompositor {
+        const DISPLAY: u32 = 1;
+        /// The first object a client creates.
+        const REGISTRY: u32 = 2;
+
+        fn start() -> (Self, UnixStream) {
+            let (stream, client) = UnixStream::pair().expect("socket pair");
+            let (bind_sender, binds) = std::sync::mpsc::channel();
+            let mut requests = stream.try_clone().expect("clone the socket");
+            std::thread::spawn(move || {
+                let mut header = [0; 8];
+                while requests.read_exact(&mut header).is_ok() {
+                    let word = |bytes: &[u8]| {
+                        u32::from_ne_bytes(bytes.try_into().expect("a protocol word"))
+                    };
+                    let object = word(&header[..4]);
+                    let size_and_opcode = word(&header[4..]);
+                    let mut arguments = vec![0; (size_and_opcode >> 16) as usize - header.len()];
+                    if requests.read_exact(&mut arguments).is_err() {
+                        break;
+                    }
+                    match (object, size_and_opcode & 0xffff) {
+                        // `sync`: send `wl_callback.done`.
+                        (Self::DISPLAY, 0) => send(&requests, word(&arguments), 0, &[0; 4]),
+                        // `get_registry`
+                        (Self::DISPLAY, 1) => {
+                            for (name, interface, version) in FAKE_GLOBALS {
+                                announce(&requests, name, interface, version);
+                            }
+                        }
+                        // `bind`
+                        (Self::REGISTRY, 0) => {
+                            let name = word(&arguments[..4]);
+                            let id = word(&arguments[arguments.len() - 4..]);
+                            bind_sender.send((name, id)).ok();
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            (Self { stream, binds }, client)
+        }
+
+        /// Announces an output and dispatches until the client has handled it, and so every
+        /// event sent before it.
+        fn dispatch(&self, fence: u32, event_loop: &mut EventLoop<()>, client: &WaylandConnection) {
+            announce(&self.stream, fence, "wl_output", 4);
+            while !client.0.borrow().output_globals.contains_key(&fence) {
+                event_loop.dispatch(None, &mut ()).expect("dispatch");
+            }
+        }
+    }
+
+    fn send(mut stream: &UnixStream, object: u32, opcode: u32, arguments: &[u8]) {
+        let size = 8 + arguments.len() as u32;
+        let mut message = object.to_ne_bytes().to_vec();
+        message.extend((size << 16 | opcode).to_ne_bytes());
+        message.extend(arguments);
+        stream.write_all(&message).expect("send an event");
+    }
+
+    fn announce(stream: &UnixStream, name: u32, interface: &str, version: u32) {
+        let mut arguments = name.to_ne_bytes().to_vec();
+        arguments.extend((interface.len() as u32 + 1).to_ne_bytes());
+        arguments.extend(interface.as_bytes());
+        arguments.push(0);
+        arguments.resize(arguments.len().next_multiple_of(4), 0);
+        arguments.extend(version.to_ne_bytes());
+        send(stream, FakeCompositor::REGISTRY, 0, &arguments);
+    }
+
+    #[test]
+    fn input_and_clipboard_stay_on_the_first_seat_until_it_is_removed() {
+        const CAPABILITIES: u32 = 0;
+        const GLOBAL_REMOVE: u32 = 1;
+
+        let mut event_loop = EventLoop::<()>::try_new().expect("event loop");
+        let (common, _, _) = LinuxCommon::new(event_loop.get_signal());
+        let (compositor, socket) = FakeCompositor::start();
+        let client = WaylandConnection::attach(
+            event_loop.handle(),
+            Rc::new(RefCell::new(common)),
+            &GraphicalEnvironment::detect(),
+            Some(socket),
+            None,
+        )
+        .expect("attach to the fake compositor");
+        let seat = || client.0.borrow().wl_seat.id().protocol_id();
+        let devices = || {
+            let state = client.0.borrow();
+            [
+                state.wl_keyboard.as_ref().map(|it| it.id().protocol_id()),
+                state.wl_pointer.as_ref().map(|it| it.id().protocol_id()),
+                state.data_device.as_ref().map(|it| it.id().protocol_id()),
+            ]
+        };
+
+        let first_seat = seat();
+        let bound = compositor
+            .binds
+            .try_iter()
+            .find(|(_, id)| *id == first_seat);
+        assert_eq!(bound, Some((10, first_seat)));
+
+        let keyboard_and_pointer = 3u32.to_ne_bytes();
+        send(
+            &compositor.stream,
+            first_seat,
+            CAPABILITIES,
+            &keyboard_and_pointer,
+        );
+        compositor.dispatch(20, &mut event_loop, &client);
+        let first_devices = devices();
+        assert!(first_devices.iter().all(Option::is_some));
+
+        announce(&compositor.stream, 12, "wl_seat", 5);
+        compositor.dispatch(21, &mut event_loop, &client);
+        assert_eq!(seat(), first_seat);
+        assert_eq!(devices(), first_devices);
+
+        send(
+            &compositor.stream,
+            FakeCompositor::REGISTRY,
+            GLOBAL_REMOVE,
+            &10u32.to_ne_bytes(),
+        );
+        announce(&compositor.stream, 13, "wl_seat", 5);
+        compositor.dispatch(22, &mut event_loop, &client);
+        assert_ne!(seat(), first_seat);
+        let [keyboard, pointer, data_device] = devices();
+        assert_eq!([keyboard, pointer], [None, None]);
+        assert!(data_device.is_some() && data_device != first_devices[2]);
     }
 
     #[derive(Clone)]
