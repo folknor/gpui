@@ -18,21 +18,21 @@ GPUI doesn't specify a minimum Linux distribution or FreeBSD release.
 
 ## System dependencies {#system-dependencies}
 
-Install native build tools, Fontconfig, libraries for both backends, and the
-Vulkan loader. Install your GPU's driver separately.
+Install native build tools, libraries for both backends, and the Vulkan loader.
+Install your GPU's driver separately.
 
 ### Debian and Ubuntu (apt) {#apt}
 
 ```sh
 sudo apt update
-sudo apt install build-essential pkg-config libfontconfig-dev \
+sudo apt install build-essential pkg-config \
   libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1
 ```
 
 ### Fedora (dnf) {#dnf}
 
 ```sh
-sudo dnf install gcc pkgconf-pkg-config fontconfig-devel \
+sudo dnf install gcc pkgconf-pkg-config \
   wayland-devel libxkbcommon-devel libxcb-devel libxkbcommon-x11-devel \
   vulkan-loader
 ```
@@ -40,14 +40,14 @@ sudo dnf install gcc pkgconf-pkg-config fontconfig-devel \
 ### Arch Linux (pacman) {#pacman}
 
 ```sh
-sudo pacman -Syu --needed gcc pkgconf fontconfig \
+sudo pacman -Syu --needed gcc pkgconf \
   wayland libxkbcommon libxcb libxkbcommon-x11 vulkan-icd-loader
 ```
 
 ### FreeBSD (pkg) {#freebsd}
 
-Use the compiler in the FreeBSD base system. Install `pkgconf`, `fontconfig`,
-`wayland`, `libxkbcommon`, `libxcb`, and `vulkan-loader` with `pkg`.
+Use the compiler in the FreeBSD base system. Install `pkgconf`, `wayland`,
+`libxkbcommon`, `libxcb`, and `vulkan-loader` with `pkg`.
 
 ## `gpui_platform` features {#gpui-platform-features}
 

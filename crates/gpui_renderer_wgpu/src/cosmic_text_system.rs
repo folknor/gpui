@@ -25,6 +25,9 @@ use swash::{
 use unicode_script::{Script, UnicodeScript as _};
 use unicode_segmentation::UnicodeSegmentation;
 
+#[cfg(any(test, not(feature = "font-kit")))]
+mod matching;
+
 pub struct CosmicTextSystem(RwLock<CosmicTextSystemState>);
 
 /// The desktop's preferred antialiasing, which [`TextRenderingMode::PlatformDefault`] resolves to.
@@ -1462,46 +1465,39 @@ fn find_best_match(
     candidates: &[FontId],
     state: &CosmicTextSystemState,
 ) -> Result<usize> {
-    if candidates.is_empty() {
-        anyhow::bail!("requested font family contains no font matching the other parameters");
-    }
-    if candidates.len() == 1 {
-        return Ok(0);
-    }
-
-    let target_weight = font.weight.0;
-    let target_italic = matches!(
-        font.style,
-        gpui::FontStyle::Italic | gpui::FontStyle::Oblique
-    );
-
-    let mut best_index = 0;
-    let mut best_score = u32::MAX;
-
+    let mut best = None;
     for (index, font_id) in candidates.iter().enumerate() {
-        let database_id = state.loaded_font(*font_id).font.id();
+        let loaded = state.loaded_font(*font_id);
         let face_info = state
             .font_system
             .db()
-            .face(database_id)
+            .face(loaded.font.id())
             .context("font face not found in database")?;
-
-        let is_italic = matches!(
-            face_info.style,
-            cosmic_text::Style::Italic | cosmic_text::Style::Oblique
+        let face_style = match face_info.style {
+            cosmic_text::Style::Normal => gpui::FontStyle::Normal,
+            cosmic_text::Style::Italic => gpui::FontStyle::Italic,
+            cosmic_text::Style::Oblique => gpui::FontStyle::Oblique,
+        };
+        // The named instances of a variable face tie, since they all cover its
+        // axis. `instance_for_weight` then finds the one for the weight.
+        let face_weights = loaded
+            .weight_axis
+            .map_or(loaded.weight.0..=loaded.weight.0, |axis| {
+                axis.min..=axis.max
+            });
+        let rank = matching::rank(
+            font.style,
+            font.weight.0,
+            face_info.stretch.to_number(),
+            face_style,
+            face_weights,
         );
-        let style_penalty: u32 = if is_italic == target_italic { 0 } else { 1000 };
-        let weight = state.loaded_font(*font_id).weight;
-        let weight_diff = (weight.0 as i32 - target_weight as i32).unsigned_abs();
-        let score = style_penalty + weight_diff;
-
-        if score < best_score {
-            best_score = score;
-            best_index = index;
+        if best.is_none_or(|(best_rank, _)| rank < best_rank) {
+            best = Some((rank, index));
         }
     }
-
-    Ok(best_index)
+    best.map(|(_, index)| index)
+        .context("requested font family contains no font matching the other parameters")
 }
 
 /// one contiguous slice of a `FontRun` that maps to a single slot. `slot` is
@@ -2130,6 +2126,56 @@ mod tests {
             assert_eq!(
                 text_system.font_weight_and_style(font_id)?,
                 (gpui::FontWeight::NORMAL, gpui::FontStyle::Normal)
+            );
+        }
+        Ok(())
+    }
+
+    /// Any weight on a variable face's axis matches it exactly, not only the
+    /// weights of its named instances.
+    #[cfg(not(feature = "font-kit"))]
+    #[test]
+    fn variable_face_matches_every_weight_on_its_axis() -> Result<()> {
+        const VARIABLE: &[u8] = include_bytes!("../../gpui/test_fonts/GpuiTestVariable.ttf");
+        let family = "GpuiTestVariable";
+        let text_system = CosmicTextSystem::new_without_system_fonts(family);
+        text_system.add_fonts(vec![Cow::Borrowed(LILEX), Cow::Borrowed(VARIABLE)])?;
+        {
+            // Give the variable family, which covers 400 to 700 and names
+            // Regular and Bold, static faces too.
+            let mut state = text_system.0.write();
+            let db = state.font_system.db_mut();
+            let lilex = db
+                .faces()
+                .find(|face| face.post_script_name.starts_with("Lilex"))
+                .context("no Lilex face")?
+                .clone();
+            for weight in [600, 900] {
+                let mut face = lilex.clone();
+                face.families = vec![(family.into(), cosmic_text::fontdb::Language::Unknown)];
+                face.weight = Weight(weight);
+                db.push_face_info(face);
+            }
+        }
+        for (requested, drawn, variable) in [
+            (300., 400., true),
+            (400., 400., true),
+            (550., 550., true),
+            (650., 650., true),
+            (700., 700., true),
+            (800., 900., false),
+            (900., 900., false),
+        ] {
+            let font_id = text_system.font_id(&Font {
+                weight: gpui::FontWeight(requested),
+                ..gpui::font(family)
+            })?;
+            let (weight, _) = text_system.font_weight_and_style(font_id)?;
+            assert_eq!(weight.0, drawn, "requested {requested}");
+            assert_eq!(
+                text_system.font_weight_variation(font_id),
+                variable.then_some(drawn),
+                "requested {requested}"
             );
         }
         Ok(())
