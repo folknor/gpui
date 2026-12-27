@@ -936,6 +936,7 @@ impl TextLayout {
         self.paint_lines(TextPaintPass::All, window, cx)
             .with_context(|| format!("failed to paint {text}"))
             .unwrap();
+        window.record_painted_text(|| text.to_owned(), self.bounds());
     }
 
     /// Paints the backgrounds of the text runs without the glyphs, so that callers can paint
@@ -947,7 +948,9 @@ impl TextLayout {
 
     /// Paints the glyphs and decorations of the text without the run backgrounds.
     pub fn paint_foreground(&self, window: &mut Window, cx: &mut App) -> anyhow::Result<()> {
-        self.paint_lines(TextPaintPass::Foreground, window, cx)
+        self.paint_lines(TextPaintPass::Foreground, window, cx)?;
+        window.record_painted_text(|| self.text(), self.bounds());
+        Ok(())
     }
 
     fn paint_lines(

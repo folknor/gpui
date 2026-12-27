@@ -149,6 +149,9 @@ pub(crate) struct A11y {
     /// At the end of the frame, we re-call [`Self::sync_active_flag`] to
     /// determine whether we should actually send the finished [`TreeUpdate`].
     active_this_frame: bool,
+    /// The text painted so far in a frame drawn for
+    /// [`crate::Window::inspect_accessibility`], `None` in every other frame.
+    inspected_text: Option<Vec<PaintedText>>,
     pub(crate) nodes: A11yNodeBuilder,
     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
     transaction_depth: usize,
@@ -167,6 +170,13 @@ pub(crate) struct A11y {
     /// Maps a view's [`EntityId`] to its `Render` type name
     #[cfg(debug_assertions)]
     pub(crate) view_type_names: FxHashMap<EntityId, &'static str>,
+}
+
+/// Text an inspected frame painted. Most text has no accessibility node.
+pub(super) struct PaintedText {
+    pub(super) text: String,
+    /// The part of the text's box inside its content mask, in device pixels.
+    pub(super) bounds: accesskit::Rect,
 }
 
 /// Registrations can target existing nodes or elements without a role, so
@@ -196,6 +206,7 @@ impl A11y {
             force_disabled,
             active_flag,
             active_this_frame: false,
+            inspected_text: None,
             nodes: A11yNodeBuilder::new(),
             focus_ids: FxHashMap::default(),
             transaction_depth: 0,
@@ -236,6 +247,40 @@ impl A11y {
     /// for more commentary.
     pub(crate) fn sync_active_flag(&mut self) {
         self.active_this_frame = self.is_enabled() && self.active_flag.load(Ordering::SeqCst);
+    }
+
+    /// Decides at the start of a frame whether to build a tree: for assistive
+    /// technology, or for an inspection. The [`Self::sync_active_flag`] at the
+    /// end of the frame ignores the inspection, so its tree isn't sent.
+    pub(super) fn sync_active_flag_at_frame_start(&mut self) {
+        self.sync_active_flag();
+        self.active_this_frame |= self.is_enabled() && self.is_inspecting();
+    }
+
+    pub(super) fn begin_inspection(&mut self) {
+        self.inspected_text = Some(Vec::new());
+    }
+
+    /// Returns the text painted since [`Self::begin_inspection`].
+    pub(super) fn end_inspection(&mut self) -> Vec<PaintedText> {
+        if !self.is_active() {
+            // No later frame clears these while accessibility is inactive,
+            // and the listeners keep what they captured alive.
+            self.focus_ids.clear();
+            self.node_bounds.clear();
+            self.action_listeners.clear();
+        }
+        self.inspected_text.take().unwrap_or_default()
+    }
+
+    pub(crate) fn is_inspecting(&self) -> bool {
+        self.inspected_text.is_some()
+    }
+
+    pub(super) fn record_painted_text(&mut self, text: PaintedText) {
+        if let Some(inspected_text) = &mut self.inspected_text {
+            inspected_text.push(text);
+        }
     }
 
     pub(crate) fn is_enabled(&self) -> bool {
@@ -425,6 +470,10 @@ impl A11y {
 
     pub(crate) fn debug_tree_json(&self) -> Option<String> {
         self.debug.to_json()
+    }
+
+    pub(super) fn debug_tree(&self) -> Option<serde_json::Value> {
+        self.debug.to_value()
     }
 }
 

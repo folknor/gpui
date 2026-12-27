@@ -4235,7 +4235,7 @@ impl Window {
         self.invalidator.set_phase(DrawPhase::Prepaint);
         self.tooltip_bounds.take();
 
-        self.a11y.sync_active_flag();
+        self.a11y.sync_active_flag_at_frame_start();
         if self.a11y.is_active() {
             let scale = self.scale_factor();
             self.a11y.begin_frame(accesskit::Rect {
@@ -8031,6 +8031,80 @@ impl Window {
     /// See the [accessibility guide](https://gpui.rs/docs/app/accessibility/) for an overview.
     pub fn is_a11y_active(&self) -> bool {
         self.a11y.is_active()
+    }
+
+    /// Draws the window once with accessibility active and describes what it
+    /// drew, without assistive technology being connected. For test tools and
+    /// scripts that look for controls by name.
+    ///
+    /// Returns the object that [`Self::debug_a11y_tree_json`] serializes, plus
+    /// `painted`: an array of the `text` and `bounds` of each text element in
+    /// paint order, whether or not it has an accessibility node. All `bounds`
+    /// are `[left, top, right, bottom]` in device pixels, and those of
+    /// `painted` are clipped to what is visible. Text painted with the text
+    /// system directly, as custom elements do, isn't in `painted`.
+    ///
+    /// Nothing is sent to the platform's accessibility adapter unless it is
+    /// active anyway. Every view renders, cached or not, and later frames reuse
+    /// what it recorded.
+    ///
+    /// Fails while the window draws, and when the app was created with
+    /// [`crate::Application::new_inaccessible`].
+    pub fn inspect_accessibility(&mut self, cx: &mut App) -> anyhow::Result<serde_json::Value> {
+        anyhow::ensure!(
+            !draw_in_progress(),
+            "can't inspect a window while it draws"
+        );
+        anyhow::ensure!(
+            self.is_a11y_enabled(),
+            "accessibility is disabled for this app"
+        );
+        // Cached views aren't reused in a frame with accessibility active, so
+        // this visits every element.
+        self.a11y.begin_inspection();
+        self.draw(cx).clear(cx);
+        let painted: Vec<_> = self
+            .a11y
+            .end_inspection()
+            .into_iter()
+            .map(|a11y::PaintedText { text, bounds }| {
+                serde_json::json!({
+                    "text": text,
+                    "bounds": a11y::debug::rect_to_json(bounds),
+                })
+            })
+            .collect();
+        // The draw consumed the window's dirty state without presenting it.
+        self.platform_window.schedule_frame();
+        self.invalidator.wake_platform();
+
+        let mut tree = self
+            .a11y
+            .debug_tree()
+            .context("the frame has no accessibility tree")?;
+        tree["painted"] = painted.into();
+        Ok(tree)
+    }
+
+    /// Tells [`Self::inspect_accessibility`] about text painted in `bounds`.
+    /// Does nothing in other frames.
+    pub(crate) fn record_painted_text(
+        &mut self,
+        text: impl FnOnce() -> String,
+        bounds: Bounds<Pixels>,
+    ) {
+        if !self.a11y.is_inspecting() {
+            return;
+        }
+        let visible = bounds.intersect(&self.content_mask().bounds);
+        if visible.is_empty() {
+            return;
+        }
+        let bounds = crate::element::a11y_device_rect(visible, self.scale_factor());
+        self.a11y.record_painted_text(a11y::PaintedText {
+            text: text(),
+            bounds,
+        });
     }
 
     /// Debug representation of the last frame's accessibility information.
@@ -13815,6 +13889,175 @@ mod tests {
             cx.update(|window, _| window.last_a11y_tree_update().unwrap().nodes.len()),
             initial_count
         );
+    }
+
+    /// A cached panel holding a cached, disabled button and text half clipped by
+    /// the panel. Returns the panel and counts the renders of both.
+    fn inspected_panel(
+        cx: &mut crate::App,
+        captured: Rc<()>,
+    ) -> (crate::Entity<FnView>, crate::Entity<FnView>, Rc<Cell<usize>>) {
+        let renders = Rc::new(Cell::new(0));
+        let button = fn_view(cx, {
+            let renders = renders.clone();
+            move |_, _| {
+                renders.set(renders.get() + 1);
+                let captured = captured.clone();
+                div()
+                    .id("save")
+                    .size(px(20.))
+                    .role(accesskit::Role::Button)
+                    .aria_label("Save")
+                    .aria_disabled(true)
+                    .on_a11y_action(accesskit::Action::Click, move |_, _, _| {
+                        let _ = &captured;
+                    })
+                    .bg(crate::red())
+                    .into_any_element()
+            }
+        });
+        let panel = fn_view(cx, {
+            let renders = renders.clone();
+            let button = button.clone();
+            move |_, _| {
+                renders.set(renders.get() + 1);
+                div()
+                    .size(px(40.))
+                    .overflow_hidden()
+                    .child(cached_box(&button, 20.))
+                    .child(div().mt(px(10.)).w(px(100.)).h(px(20.)).child("Plain text"))
+                    .into_any_element()
+            }
+        });
+        (panel, button, renders)
+    }
+
+    /// The node labeled `label` in the result of [`Window::inspect_accessibility`].
+    fn inspected_node(tree: &serde_json::Value, label: &str) -> serde_json::Value {
+        tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|node| node["aria"]["label"] == label)
+            .unwrap_or_else(|| panic!("no node labeled {label} in {tree:#}"))
+            .clone()
+    }
+
+    #[gpui::test]
+    fn inspecting_accessibility_shows_reused_views_and_leaves_them_reusable(
+        cx: &mut TestAppContext,
+    ) {
+        let holder: Rc<RefCell<Option<_>>> = Rc::default();
+        let captured = Rc::new(());
+        let (root, ref mut cx) = cx.add_window_view({
+            let holder = holder.clone();
+            let captured = captured.clone();
+            move |_, cx| {
+                let (panel, button, renders) = inspected_panel(cx, captured);
+                *holder.borrow_mut() = Some((button, renders));
+                FnView(Box::new(move |_, _| {
+                    div()
+                        .id("root")
+                        .size_full()
+                        .role(accesskit::Role::Group)
+                        .aria_label("Root")
+                        .child(cached_box(&panel, 40.))
+                        .into_any_element()
+                }))
+            }
+        });
+        let (button, renders) = holder.borrow_mut().take().unwrap();
+        let redraw_root = |cx: &mut crate::VisualTestContext| {
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_frame();
+        };
+        redraw_root(cx);
+        let quads = |cx: &mut crate::VisualTestContext| {
+            cx.update(|window, _| {
+                let scene = &window.rendered_frame.scene;
+                scene.quads.iter().map(|quad| quad.bounds).collect::<Vec<_>>()
+            })
+        };
+        let quads_before = quads(cx);
+        assert!(!quads_before.is_empty());
+        let renders_before = renders.get();
+        redraw_root(cx);
+        assert_eq!(renders.get(), renders_before, "both views are reused");
+        let captures_before = Rc::strong_count(&captured);
+
+        // Nothing changed, so an ordinary frame would reuse both views.
+        let tree = cx
+            .update(|window, cx| window.inspect_accessibility(cx))
+            .unwrap();
+        assert_eq!(renders.get(), renders_before + 2, "each view rendered once");
+        let save = inspected_node(&tree, "Save");
+        assert_eq!(save["aria"]["role"], "Button");
+        assert_eq!(save["aria"]["disabled"], true);
+        // Test windows have two device pixels to a logical one.
+        assert_eq!(save["bounds"], serde_json::json!([0., 0., 40., 40.]));
+        let root_node = inspected_node(&tree, "Root");
+        assert!(root_node["aria"].get("disabled").is_none());
+
+        let painted = tree["painted"].as_array().unwrap();
+        assert_eq!(painted.len(), 1);
+        assert_eq!(painted[0]["text"], "Plain text");
+        let bounds = &painted[0]["bounds"];
+        assert_eq!([&bounds[0], &bounds[1]], [0., 60.], "{bounds}");
+        assert_eq!([&bounds[2], &bounds[3]], [80., 80.], "clipped to the panel");
+
+        cx.update(|window, _| {
+            assert!(!window.is_a11y_active());
+            assert!(window.a11y.action_listeners.is_empty());
+            assert!(window.needs_present.get(), "the frame is still presented");
+        });
+        assert_eq!(Rc::strong_count(&captured), captures_before);
+
+        // The next frames reuse what the inspected one recorded.
+        redraw_root(cx);
+        assert_eq!(renders.get(), renders_before + 2);
+        assert_eq!(quads(cx), quads_before);
+
+        // And a change still redraws the view, and only that.
+        button.update(cx, |_, cx| cx.notify());
+        cx.run_frame();
+        assert!(renders.get() > renders_before + 2);
+        assert_eq!(quads(cx), quads_before);
+    }
+
+    #[gpui::test]
+    fn inspecting_accessibility_updates_assistive_technology_only_if_active(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, ref mut cx) = cx.add_window_view(|_, _| {
+            FnView(Box::new(|_, _| {
+                div()
+                    .id("save")
+                    .size(px(20.))
+                    .role(accesskit::Role::Button)
+                    .aria_label("Save")
+                    .on_a11y_action(accesskit::Action::Click, |_, _, _| {})
+                    .into_any_element()
+            }))
+        });
+        let sent =
+            |cx: &mut crate::VisualTestContext| cx.platform_window().a11y_tree_update_count();
+        let before = sent(cx);
+        cx.update(|window, cx| window.inspect_accessibility(cx))
+            .unwrap();
+        assert_eq!(sent(cx), before);
+
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let before = sent(cx);
+        let tree = cx
+            .update(|window, cx| window.inspect_accessibility(cx))
+            .unwrap();
+        inspected_node(&tree, "Save");
+        assert!(sent(cx) > before);
+        cx.update(|window, _| {
+            assert!(window.is_a11y_active());
+            assert!(!window.a11y.action_listeners.is_empty());
+        });
     }
 
     #[gpui::test]

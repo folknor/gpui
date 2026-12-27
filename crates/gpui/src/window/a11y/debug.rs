@@ -101,6 +101,12 @@ impl A11yDebug {
     /// Serialize the last tree update to a readable JSON string. Node ids are
     /// replaced with short ephemeral ids (`a`, `b`, ..., `z`, `aa`, ...).
     pub(crate) fn to_json(&self) -> Option<String> {
+        let value = self.to_value()?;
+        Some(serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()))
+    }
+
+    /// [`Self::to_json`] before it is made a string.
+    pub(super) fn to_value(&self) -> Option<serde_json::Value> {
         let update = self.last_tree_update.as_ref()?;
 
         let mut ephemeral: FxHashMap<NodeId, String> = FxHashMap::default();
@@ -154,14 +160,13 @@ impl A11yDebug {
             .map(|tree| tree.root)
             .and_then(|id| ephemeral.get(&id).cloned());
 
-        let value = serde_json::json!({
+        Some(serde_json::json!({
             "root": root,
             "gpui_focus": self.last_gpui_focus.and_then(|id| ephemeral.get(&id).cloned()),
             "active_descendant_focus": self.last_active_descendant.and_then(|id| ephemeral.get(&id).cloned()),
             "frame": frame,
             "nodes": nodes,
-        });
-        Some(serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()))
+        }))
     }
 }
 
@@ -183,6 +188,9 @@ fn node_to_json(
 
     let mut map = serde_json::Map::new();
     map.insert("accesskit_id".into(), json!(id.0.to_string()));
+    if let Some(bounds) = node.bounds() {
+        map.insert("bounds".into(), rect_to_json(bounds));
+    }
 
     let children: Vec<String> = node
         .children()
@@ -261,6 +269,9 @@ fn node_to_json(
     }
 
     // Boolean / enum states.
+    if node.is_disabled() {
+        aria.insert("disabled".into(), json!(true));
+    }
     if let Some(v) = node.is_selected() {
         aria.insert("selected".into(), json!(v));
     }
@@ -314,6 +325,12 @@ fn node_to_json(
     map.insert("aria".into(), serde_json::Value::Object(aria));
 
     serde_json::Value::Object(map)
+}
+
+/// `[left, top, right, bottom]`.
+pub(in crate::window) fn rect_to_json(rect: accesskit::Rect) -> serde_json::Value {
+    let accesskit::Rect { x0, y0, x1, y1 } = rect;
+    serde_json::json!([x0, y0, x1, y1])
 }
 
 /// Maps a 0-based index to a short id in the sequence `a, b, ..., z, aa, ab,
