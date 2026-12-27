@@ -50,16 +50,12 @@ atlas across device recovery, because the window holds it for its lifetime.
 X11, Wayland and web windows forward it, and so do test windows with a
 headless renderer (`PlatformHeadlessRenderer::vector_glyph_atlas`).
 
-Glyphs are keyed by GPUI's `FontId` and glyph id, at the face's default
-variation (GPUI's cosmic-text backend draws variable fonts at their default
-instance, so this matches the sprites). Glyph ids wider than 16 bits are
+Glyphs are keyed by GPUI's `FontId`, glyph id and, for a variable font, the
+weight that `PlatformTextSystem::font_weight_variation` reports, so the
+outline is drawn at the same weight as the sprite. Glyph ids wider than 16 bits are
 painted as sprites. The atlas registers a font the first time it sees it,
 with the bytes from `PlatformTextSystem::font_data`. A font whose bytes are
 unavailable is painted as sprites.
-
-`font_data` and `FontData` are ported from upstream GPUI after v0.3.0 (#571)
-with the same signature. Only the cosmic-text backend implements it; the
-others return `None`.
 
 ## Frame protocol
 
@@ -94,7 +90,8 @@ is painted as a sprite, as before.
 
 ### Lowering
 
-Cached views replay `VectorGlyph` primitives without painting them again, so
+The scene is rebuilt each frame from the window's frame records. A reused
+view's record adds its `VectorGlyph` primitives without painting them again, so
 after painting, `Window::draw` looks each one up again. Resident outlines are
 a hash lookup, and the lookup marks the outline used for this frame, which is
 what keeps it through compaction. A glyph the atlas no longer holds is drawn
@@ -111,8 +108,7 @@ parameters the primitive carries.
   which is what makes drawing a vector glyph as a sprite at the same order
   correct. At equal order, sprites draw before vector glyphs; they never
   overlap there, so that tie order is unobservable.
-- Replay clones the primitive from `paint_operations` like every other kind.
-  Nothing records ranges into `vector_glyphs`.
+- Frame records hold the primitive as a paint operation like every other kind.
 - Metal and DirectX have `unreachable!()` arms for vector glyph batches,
   since their windows offer no atlas.
 
@@ -152,13 +148,13 @@ for a redraw, which uploads the atlas.
 
 - `gpui`: the atlas (outlines, color programs, fallbacks, overflow, frame
   sealing), the scene (draw orders, lowering to sprites), and windows
-  (painting, replay from cached views, switching).
+  (painting, reused views, outlines the atlas moves, switching).
 - `gpui_renderer_wgpu`: an app drawing text through the headless renderer,
   compared with sprites (ink box and amount), and clipped red text (no paint
-  past the clip, every pixel a tint of red).
+  past the clip, every pixel a tint of red), and a variable font's weight.
 
 ## Dependency
 
-The sluggrs core is a path dependency of `gpui` (`../sluggrs/crates/sluggrs`),
-without a cargo feature: it is pure Rust on top of skrifa, and a cfg-gated
+The sluggrs core is a git dependency of `gpui`, pinned in the workspace
+manifest, without a cargo feature: it is pure Rust on top of skrifa, and a cfg-gated
 enum variant would need cfg'd arms in every renderer's exhaustive match.

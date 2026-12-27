@@ -712,6 +712,11 @@ impl TextSystem {
         self.platform_text_system.font_data(font_id)
     }
 
+    /// The weight a variable font is drawn at, for drawing its outlines.
+    pub(crate) fn font_weight_variation(&self, font_id: FontId) -> Option<f32> {
+        self.platform_text_system.font_weight_variation(font_id)
+    }
+
     /// Returns the dilation level to use for a glyph painted in the given color.
     pub(crate) fn glyph_dilation_for_color(&self, color: Hsla) -> u8 {
         self.platform_text_system.glyph_dilation_for_color(color)

@@ -3121,13 +3121,23 @@ mod tests {
     const IBM_PLEX: &[u8] =
         include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
 
-    /// Renders `Slug` unwrapped in 32px IBM Plex Sans, colored `color`, inside
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    const VARIABLE: &[u8] = include_bytes!("../../gpui/test_fonts/GpuiTestVariable.ttf");
+
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    fn plex() -> gpui::Font {
+        gpui::font("IBM Plex Sans")
+    }
+
+    /// Renders `text` unwrapped in 32px `font`, colored `color`, inside
     /// a white box `width` logical pixels wide that clips it, in a 120x48
     /// window with a scale factor of two. Returns the screenshot and how many glyphs the
     /// frame drew as vectors.
     #[cfg(all(target_os = "linux", feature = "test-support"))]
     fn render_text(
         glyph_rendering: gpui::GlyphRendering,
+        text: &'static str,
+        font: gpui::Font,
         color: Hsla,
         width: f32,
     ) -> anyhow::Result<(gpui::BgraImage, usize)> {
@@ -3137,6 +3147,8 @@ mod tests {
         };
 
         struct Text {
+            text: &'static str,
+            font: gpui::Font,
             color: Hsla,
             width: f32,
         }
@@ -3153,10 +3165,10 @@ mod tests {
                         .h_full()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .font_family("IBM Plex Sans")
+                        .font(self.font.clone())
                         .text_size(px(32.))
                         .text_color(self.color)
-                        .child("Slug"),
+                        .child(self.text),
                 )
             }
         }
@@ -3164,7 +3176,10 @@ mod tests {
         let text_system = Arc::new(crate::CosmicTextSystem::new_without_system_fonts(
             "IBM Plex Sans",
         ));
-        text_system.add_fonts(vec![std::borrow::Cow::Borrowed(IBM_PLEX)])?;
+        text_system.add_fonts(vec![
+            std::borrow::Cow::Borrowed(IBM_PLEX),
+            std::borrow::Cow::Borrowed(VARIABLE),
+        ])?;
         let mut cx = TestAppContext::builder()
             .with_text_system(text_system)
             .with_renderer_factory(|| {
@@ -3174,7 +3189,12 @@ mod tests {
             .build();
         cx.update(|cx| cx.set_glyph_rendering(glyph_rendering));
         let window = cx.open_headless_window(gpui::size(px(120.), px(48.)), |_, cx| {
-            cx.new(|_| Text { color, width })
+            cx.new(|_| Text {
+                text,
+                font,
+                color,
+                width,
+            })
         })?;
         let vector_glyphs = cx.update_window(window.into(), |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -3216,9 +3236,9 @@ mod tests {
     #[test]
     fn vector_glyphs_draw_the_text_sprites_draw() -> anyhow::Result<()> {
         let (sprites, sprite_vectors) =
-            render_text(gpui::GlyphRendering::Sprites, gpui::black(), 120.)?;
+            render_text(gpui::GlyphRendering::Sprites, "Slug", plex(), gpui::black(), 120.)?;
         let (vectors, vector_count) =
-            render_text(gpui::GlyphRendering::Vector, gpui::black(), 120.)?;
+            render_text(gpui::GlyphRendering::Vector, "Slug", plex(), gpui::black(), 120.)?;
         assert_eq!(sprite_vectors, 0);
         assert_eq!(vector_count, "Slug".len());
 
@@ -3242,11 +3262,40 @@ mod tests {
         Ok(())
     }
 
+    /// A variable font draws at the weight asked for, as its sprites do, and
+    /// not at its default instance.
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    #[test]
+    fn vector_glyphs_of_a_variable_font_take_its_weight() -> anyhow::Result<()> {
+        let ink_width = |glyph_rendering, weight| {
+            let font = gpui::Font {
+                weight,
+                ..gpui::font("GpuiTestVariable")
+            };
+            let (image, _) = render_text(glyph_rendering, "l", font, gpui::black(), 120.)?;
+            let [left, _, right, _] = ink_bounds(&image).expect("the text is drawn");
+            anyhow::Ok(right - left)
+        };
+        use gpui::{FontWeight, GlyphRendering::*};
+        let normal = ink_width(Sprites, FontWeight::NORMAL)?;
+        let bold = ink_width(Sprites, FontWeight::BOLD)?;
+        assert!(bold > normal + 2, "the test font's stem grows with its weight");
+        for (weight, sprite_width) in [(FontWeight::NORMAL, normal), (FontWeight::BOLD, bold)] {
+            let vector_width = ink_width(Vector, weight)?;
+            assert!(
+                vector_width.abs_diff(sprite_width) <= 1,
+                "{weight:?}: {vector_width} pixels of ink, sprites have {sprite_width}"
+            );
+        }
+        Ok(())
+    }
+
     #[cfg(all(target_os = "linux", feature = "test-support"))]
     #[test]
     fn vector_glyphs_are_clipped_and_take_the_text_color() -> anyhow::Result<()> {
         // 10 logical pixels cuts through the middle of the "S".
-        let (image, vector_count) = render_text(gpui::GlyphRendering::Vector, gpui::red(), 10.)?;
+        let (image, vector_count) = 
+            render_text(gpui::GlyphRendering::Vector, "Slug", plex(), gpui::red(), 10.)?;
         assert!(vector_count > 0);
         let clip_right = 2 * 10;
         let [_, _, right, _] = ink_bounds(&image).expect("the clipped text is drawn");

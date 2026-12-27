@@ -3,6 +3,7 @@ use std::{
     ffi::c_void,
     ptr::NonNull,
     rc::Rc,
+    sync::Arc,
     time::Instant,
 };
 
