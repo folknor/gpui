@@ -39,8 +39,6 @@ use x11rb::{
     xcb_ffi::XCBConnection,
 };
 use xim::{AttributeName, Client, InputStyle, x11rb::X11rbClient};
-use xkbc::x11::ffi::{XKB_X11_MIN_MAJOR_XKB_VERSION, XKB_X11_MIN_MINOR_XKB_VERSION};
-use xkbcommon::xkb::{self as xkbc, STATE_LAYOUT_EFFECTIVE};
 
 use super::{
     ButtonOrScroll, ScrollDirection, X11Display, X11WindowStatePtr, XcbAtoms, XimCallbackEvent,
@@ -57,6 +55,7 @@ use crate::linux::{
     platform::{DOUBLE_CLICK_INTERVAL, SCROLL_LINES},
     reveal_path_internal,
     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
+    xkb::{self as xkbc, STATE_LAYOUT_EFFECTIVE},
 };
 use crate::linux::{
     ImeInput, LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info,
@@ -208,7 +207,7 @@ pub(crate) struct X11ClientState {
 
     xkb_context: xkbc::Context,
     pub(crate) xcb_connection: Rc<XCBConnection>,
-    pub(crate) xkb_device_id: i32,
+    pub(crate) xkb_keyboard: xkbc::x11::Keyboard,
     client_side_decorations_supported: bool,
     /// Whether each X screen's window manager supports `_NET_MOVERESIZE_WINDOW`,
     /// indexed by screen. Each screen can have its own window manager.
@@ -230,7 +229,7 @@ pub(crate) struct X11ClientState {
     last_modifiers_changed_event: Modifiers,
     last_capslock_changed_event: Capslock,
 
-    pub(crate) compose_state: Option<xkbc::compose::State>,
+    pub(crate) compose_state: Option<xkbc::ComposeState>,
     pub(crate) pre_edit_text: Option<String>,
     pub(crate) composing: bool,
     pub(crate) pre_key_char_down: Option<Keystroke>,
@@ -388,6 +387,8 @@ impl X11Connection {
             .context("DISPLAY is not valid UTF-8")?;
         let display_name =
             std::ffi::CString::new(display).context("X display name contains a NUL byte")?;
+        // x11rb panics if it can't load libxcb when connecting.
+        x11rb::xcb_ffi::load_libxcb().context("GPUI needs libxcb to open windows on X11")?;
         let (xcb_connection, x_root_index) = XCBConnection::connect(Some(&display_name))
             .with_context(|| format!("failed to connect to X server {display:?}"))?;
         xcb_connection.prefetch_extension_information(xkb::X11_EXTENSION_NAME)?;
@@ -452,8 +453,10 @@ impl X11Connection {
 
         let xkb = get_reply(
             || "Failed to initialize XKB extension",
-            xcb_connection
-                .xkb_use_extension(XKB_X11_MIN_MAJOR_XKB_VERSION, XKB_X11_MIN_MINOR_XKB_VERSION),
+            xcb_connection.xkb_use_extension(
+                xkbc::x11::MIN_MAJOR_XKB_VERSION,
+                xkbc::x11::MIN_MINOR_XKB_VERSION,
+            ),
         )?;
         anyhow::ensure!(xkb.supported, "X server does not support XKB");
 
@@ -481,8 +484,8 @@ impl X11Connection {
         )?;
 
         let xkb_context = new_xkb_context()?;
-        let xkb_device_id = xkbc::x11::get_core_keyboard_device_id(&xcb_connection);
-        let xkb_state = read_xkb_state(&xkb_context, &xcb_connection, xkb_device_id)?;
+        let xkb_keyboard = xkbc::x11::Keyboard::core(&xcb_connection)?;
+        let xkb_state = xkb_keyboard.state(&xkb_context, &xcb_connection)?;
         let compose_state = get_xkb_compose_state(&xkb_context);
         let layout_idx = xkb_state.serialize_layout(STATE_LAYOUT_EFFECTIVE);
         let layout_name = xkb_state
@@ -539,7 +542,7 @@ impl X11Connection {
 
                 xkb_context,
                 xcb_connection,
-                xkb_device_id,
+                xkb_keyboard,
                 client_side_decorations_supported,
                 net_moveresize_supported_by_screen,
                 x_root_index,
@@ -1134,12 +1137,10 @@ impl X11Client {
                 let mut state = self.0.borrow_mut();
                 // Reading fails if another program changes the keymap at the same time. Keep the old
                 // one until the event for that change arrives.
-                state.xkb = read_xkb_state(
-                    &state.xkb_context,
-                    &state.xcb_connection,
-                    state.xkb_device_id,
-                )
-                .log_err()?;
+                state.xkb = state
+                    .xkb_keyboard
+                    .state(&state.xkb_context, &state.xcb_connection)
+                    .log_err()?;
                 drop(state);
                 self.handle_keyboard_layout_change();
             }
@@ -1203,14 +1204,14 @@ impl X11Client {
                     if let Some(mut compose_state) = state.compose_state.take() {
                         compose_state.feed(keysym);
                         match compose_state.status() {
-                            xkbc::Status::Composed => {
+                            xkbc::ComposeStatus::Composed => {
                                 state.pre_edit_text.take();
                                 keystroke.key_char = compose_state.utf8();
                                 if let Some(keysym) = compose_state.keysym() {
                                     keystroke.key = xkbc::keysym_get_name(keysym);
                                 }
                             }
-                            xkbc::Status::Composing => {
+                            xkbc::ComposeStatus::Composing => {
                                 keystroke.key_char = None;
                                 state.pre_edit_text = compose_state
                                     .utf8()
@@ -1221,7 +1222,7 @@ impl X11Client {
                                 window.handle_ime(ImeInput::SetMarkedText(pre_edit, None));
                                 state = self.0.borrow_mut();
                             }
-                            xkbc::Status::Cancelled => {
+                            xkbc::ComposeStatus::Cancelled => {
                                 let pre_edit = state.pre_edit_text.take();
                                 drop(state);
                                 if let Some(pre_edit) = pre_edit {
@@ -1233,7 +1234,7 @@ impl X11Client {
                                 state = self.0.borrow_mut();
                                 compose_state.feed(keysym);
                             }
-                            _ => {}
+                            xkbc::ComposeStatus::Nothing => {}
                         }
                         state.compose_state = Some(compose_state);
                     }
@@ -2857,31 +2858,6 @@ fn valid_scale_factor(scale_factor: f32) -> bool {
     scale_factor.is_sign_positive() && scale_factor.is_normal()
 }
 
-/// Reads the keymap and the pressed modifiers from the X server. xkbcommon returns null for a
-/// keymap that it cannot read, which its wrappers pass on.
-fn read_xkb_state(
-    context: &xkbc::Context,
-    connection: &XCBConnection,
-    device_id: i32,
-) -> anyhow::Result<xkbc::State> {
-    let keymap = xkbc::x11::keymap_new_from_device(
-        context,
-        connection,
-        device_id,
-        xkbc::KEYMAP_COMPILE_NO_FLAGS,
-    );
-    anyhow::ensure!(
-        !keymap.get_raw_ptr().is_null(),
-        "X11: Failed to read the keymap"
-    );
-    let state = xkbc::x11::state_new_from_device(&keymap, connection, device_id);
-    anyhow::ensure!(
-        !state.get_raw_ptr().is_null(),
-        "X11: Failed to read the keyboard state"
-    );
-    Ok(state)
-}
-
 #[inline]
 fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -> xkbc::State {
     let keymap = xkb.get_keymap();
@@ -3030,18 +3006,7 @@ mod tests {
 
     fn test_keymap_with_variant(layouts: &str, variant: &str) -> xkbc::Keymap {
         // These fixtures compile layout names from local files, unlike server keymaps.
-        let context = xkbc::Context::new(xkbc::CONTEXT_NO_FLAGS);
-        assert!(!context.get_raw_ptr().is_null());
-        xkbc::Keymap::new_from_names(
-            &context,
-            "",
-            "pc105",
-            layouts,
-            variant,
-            None,
-            xkbc::COMPILE_NO_FLAGS,
-        )
-        .expect("test keymap should compile")
+        xkbc::Keymap::new_from_names(layouts, variant)
     }
 
     // Returns a state where the second layout is active via a temporary

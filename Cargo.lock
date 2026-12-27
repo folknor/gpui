@@ -2379,6 +2379,7 @@ dependencies = [
  "gpui_renderer_wgpu",
  "gpui_util",
  "libc",
+ "libloading",
  "log",
  "memmap2",
  "notify-rust",
@@ -2396,7 +2397,7 @@ dependencies = [
  "wayland-protocols-plasma",
  "wayland-protocols-wlr",
  "x11rb",
- "xkbcommon",
+ "xkeysym",
  "zed-xim",
 ]
 
@@ -6815,6 +6816,8 @@ dependencies = [
  "as-raw-xcb-connection",
  "gethostname",
  "libc",
+ "libloading",
+ "once_cell",
  "rustix",
  "x11rb-protocol",
  "xcursor",
@@ -6846,17 +6849,6 @@ version = "0.2.1"
 source = "git+https://github.com/zed-industries/xim-rs.git?rev=16f35a2c881b815a2b6cdfd6687988e84f8447d8#16f35a2c881b815a2b6cdfd6687988e84f8447d8"
 dependencies = [
  "bitflags",
-]
-
-[[package]]
-name = "xkbcommon"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7a974f48060a14e95705c01f24ad9c3345022f4d97441b8a36beb7ed5c4a02d"
-dependencies = [
- "as-raw-xcb-connection",
- "libc",
- "xkeysym",
 ]
 
 [[package]]

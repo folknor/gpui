@@ -10,8 +10,6 @@ use std::{ffi::OsString, fs::File, os::fd::AsFd, time::Duration};
 #[cfg(feature = "wayland")]
 use std::{io::Read as _, os::fd::AsRawFd};
 
-#[cfg(any(feature = "wayland", feature = "x11"))]
-use anyhow::ensure;
 use anyhow::{Context as _, anyhow};
 #[cfg(any(feature = "wayland", feature = "x11"))]
 use ashpd::desktop::{
@@ -21,9 +19,9 @@ use ashpd::desktop::{
 use calloop::{EventLoop, LoopHandle, LoopSignal, channel::Sender};
 use futures::channel::oneshot;
 use gpui_util::{ResultExt as _, new_std_command};
-#[cfg(any(feature = "wayland", feature = "x11"))]
-use xkbcommon::xkb::{self, Keycode, Keysym, State};
 
+#[cfg(any(feature = "wayland", feature = "x11"))]
+use crate::linux::xkb::{self, Keycode, Keysym, State};
 use crate::linux::{
     Backend, DisplayConnection, LinuxDispatcher, PriorityQueueCalloopReceiver, select_backend,
 };
@@ -1312,38 +1310,19 @@ pub(super) fn is_within_click_distance(a: Point<Pixels>, b: Point<Pixels>) -> bo
 /// Loading default include paths can fail on systems without those files.
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn new_xkb_context() -> anyhow::Result<xkb::Context> {
-    validate_xkb_context(xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES))
+    xkb::Context::new(xkb::ContextFlags::NoDefaultIncludes)
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
-fn validate_xkb_context(context: xkb::Context) -> anyhow::Result<xkb::Context> {
-    ensure!(
-        !context.get_raw_ptr().is_null(),
-        "libxkbcommon failed to create an XKB context"
-    );
-    Ok(context)
-}
-
-#[cfg(any(feature = "wayland", feature = "x11"))]
-pub(super) fn get_xkb_compose_state(cx: &xkb::Context) -> Option<xkb::compose::State> {
+pub(super) fn get_xkb_compose_state(cx: &xkb::Context) -> Option<xkb::ComposeState> {
     let mut locales = Vec::default();
     if let Some(locale) = env::var_os("LC_CTYPE") {
         locales.push(locale);
     }
     locales.push(OsString::from("C"));
-    let mut state: Option<xkb::compose::State> = None;
-    for locale in locales {
-        if let Ok(table) =
-            xkb::compose::Table::new_from_locale(cx, &locale, xkb::compose::COMPILE_NO_FLAGS)
-        {
-            state = Some(xkb::compose::State::new(
-                &table,
-                xkb::compose::STATE_NO_FLAGS,
-            ));
-            break;
-        }
-    }
-    state
+    locales
+        .iter()
+        .find_map(|locale| xkb::ComposeState::new_from_locale(cx, locale))
 }
 
 #[cfg(any(feature = "x11", feature = "wayland"))]
@@ -1858,35 +1837,8 @@ mod tests {
     }
 
     #[cfg(any(feature = "wayland", feature = "x11"))]
-    #[test]
-    fn rejects_null_xkb_context() {
-        let context = unsafe {
-            // libxkbcommon permits unref on null, matching the value returned by Context::new on failure.
-            xkb::Context::from_raw_ptr(std::ptr::null_mut())
-        };
-        let error = validate_xkb_context(context)
-            .err()
-            .expect("null XKB context should be rejected");
-
-        assert_eq!(
-            error.to_string(),
-            "libxkbcommon failed to create an XKB context"
-        );
-    }
-
-    #[cfg(any(feature = "wayland", feature = "x11"))]
     fn xkb_state(layout: &str, shift: bool) -> State {
-        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        let keymap = xkb::Keymap::new_from_names(
-            &context,
-            "",
-            "pc105",
-            layout,
-            "",
-            None,
-            xkb::COMPILE_NO_FLAGS,
-        )
-        .expect("test keymap should compile");
+        let keymap = xkb::Keymap::new_from_names(layout, "");
         let mut state = State::new(&keymap);
         if shift {
             let shift = keymap.mod_get_index(xkb::MOD_NAME_SHIFT);

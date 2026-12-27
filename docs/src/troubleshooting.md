@@ -50,9 +50,14 @@ If the download fails because Xcode hasn't finished setup, run
 
 Rebuild your app after fixing the Xcode setup.
 
-## The linker can't find a Linux library {#linux-link-errors}
+## A Linux library can't be found {#linux-link-errors}
 
-Match the missing library in the build error to its
-[package for your distribution](./platforms/linux.md#system-dependencies).
-Install the development package and rebuild. The runtime package may not include
-the headers, `pkg-config` metadata, or linker files you need.
+If your app reports that it failed to load a library such as `libxcb.so.1` or
+`libxkbcommon.so.0`, install the
+[package for your distribution](./platforms/linux.md#system-dependencies) that
+contains it. On Wayland, a window without libxkbcommon opens but ignores the
+keyboard, and the error is in your app's log.
+
+If the linker can't find a library, install its development package and rebuild.
+The runtime package may not include the headers, `pkg-config` metadata, or linker
+files you need.

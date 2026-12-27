@@ -21,20 +21,23 @@ GPUI doesn't specify a minimum Linux distribution or FreeBSD release.
 Install native build tools, libraries for both backends, and the Vulkan loader.
 Install your GPU's driver separately.
 
+GPUI loads the Wayland, XCB and xkbcommon libraries when your app opens a
+display connection. You don't need their development packages to build. The
+systems that run your app need the libraries for the backend they use.
+
 ### Debian and Ubuntu (apt) {#apt}
 
 ```sh
 sudo apt update
 sudo apt install build-essential pkg-config \
-  libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1
+  libwayland-client0 libxkbcommon0 libxcb1 libxkbcommon-x11-0 libvulkan1
 ```
 
 ### Fedora (dnf) {#dnf}
 
 ```sh
 sudo dnf install gcc pkgconf-pkg-config \
-  wayland-devel libxkbcommon-devel libxcb-devel libxkbcommon-x11-devel \
-  vulkan-loader
+  libwayland-client libxkbcommon libxcb libxkbcommon-x11 vulkan-loader
 ```
 
 ### Arch Linux (pacman) {#pacman}
@@ -84,4 +87,4 @@ features, so check that no other dependency enables `keyring`.
 ## Troubleshooting {#troubleshooting}
 
 - [No window opens](../troubleshooting.md#no-linux-window)
-- [The linker can't find a Linux library](../troubleshooting.md#linux-link-errors)
+- [A Linux library can't be found](../troubleshooting.md#linux-link-errors)

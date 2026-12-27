@@ -503,7 +503,7 @@ async fn check_unreadable_keymap(
         let super::DisplayConnection::X11(connection) = &*connection else {
             panic!("expected an X11 connection");
         };
-        std::mem::replace(&mut connection.0.borrow_mut().xkb_device_id, id)
+        std::mem::replace(&mut connection.0.borrow_mut().xkb_keyboard.device, id)
     };
     let keyboard = replace_keyboard(127);
     // Loads the keymap of the display again, which notifies GPUI.

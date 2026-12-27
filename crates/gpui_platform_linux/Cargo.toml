@@ -39,7 +39,8 @@ wayland = [
     "wayland-protocols-wlr",
     "filedescriptor",
     "memmap2",
-    "xkbcommon",
+    "dep:libloading",
+    "dep:xkeysym",
     "open",
     "gpui/wayland",
     "uuid/v5",
@@ -53,7 +54,8 @@ x11 = [
 
     "as-raw-xcb-connection",
     "x11rb",
-    "xkbcommon/x11",
+    "dep:libloading",
+    "dep:xkeysym",
     "xim",
     "open",
 ]
@@ -91,8 +93,9 @@ raw-window-handle.workspace = true
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 # Used in both windowing options
 ashpd = { workspace = true, optional = true }
+libloading = { workspace = true, optional = true }
 open = { version = "5.2.0", optional = true }
-xkbcommon = { workspace = true, optional = true }
+xkeysym = { workspace = true, optional = true }
 
 # Wayland
 calloop-wayland-source = { version = "0.4.1", optional = true }
@@ -119,7 +122,7 @@ wayland-protocols-wlr = { version = "0.3.9", features = [
 # X11
 as-raw-xcb-connection = { version = "1", optional = true }
 x11rb = { version = "0.13.1", features = [
-    "allow-unsafe-code",
+    "dl-libxcb",
     "xkb",
     "randr",
     "shape",
