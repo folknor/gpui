@@ -10,8 +10,8 @@ use std::{
 };
 
 use gpui::{
-    AbsoluteLength, App, Context, DefiniteLength, ElementId, Global, Hsla, Menu, SharedString,
-    TextStyle, TitlebarOptions, Window, WindowBounds, WindowOptions, bounds, colors::DefaultColors,
+    AbsoluteLength, App, Context, DefiniteLength, ElementId, Global, GlyphRendering, Hsla, Menu,
+    SharedString, TextStyle, TitlebarOptions, Window, WindowBounds, WindowOptions, bounds, colors::DefaultColors,
     div, point, prelude::*, px, relative, rgb, size,
 };
 use gpui_platform::application;
@@ -275,6 +275,10 @@ impl Render for TextExample {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tcx = cx.text_context();
         let colors = cx.default_colors().clone();
+        let (glyphs_label, other_glyphs) = match cx.glyph_rendering() {
+            GlyphRendering::Sprites => ("Glyphs: sprites", GlyphRendering::Vector),
+            GlyphRendering::Vector => ("Glyphs: vector", GlyphRendering::Sprites),
+        };
 
         let font_size = tcx.font_size;
         let line_height = tcx.line_height;
@@ -300,6 +304,7 @@ impl Render for TextExample {
                     .border_color(gpui::black())
                     .p_3()
                     .flex()
+                    .gap_3()
                     .child(Self::button(&self.font_family, cx, |this, cx| {
                         let new_family = FONT_FAMILIES
                             .iter()
@@ -309,6 +314,9 @@ impl Render for TextExample {
 
                         this.font_family = SharedString::new(new_family);
                         cx.notify();
+                    }))
+                    .child(Self::button(glyphs_label, cx, move |_, cx| {
+                        cx.set_glyph_rendering(other_glyphs);
                     })),
             )
             .child(

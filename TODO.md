@@ -21,8 +21,7 @@ Nothing enables vector glyphs by default. An app opts in with
       premultiplied color, so glyph edges may darken slightly.
 - [ ] A COLR font in an ordinary text run.
 
-Consider adding a key-bound Sprites/Vector toggle to
-`crates/gpui/examples/text.rs` for side-by-side comparison.
+`brokkr run text` opens an example with a button that switches between the two.
 
 ### Known gaps
 
