@@ -46,6 +46,9 @@ test_exclude_packages = ["gpui", "gpui_renderer_wgpu"]
 # `visual`, which needs a feature this entry doesn't enable.
 # `ui` recompiles gpui through trybuild, which takes longer than a test may.
 exclude_tests = ["ui", "native", "lifecycle"]
+# Passes, but takes about a minute on dev. Upstream runs it in release. For it:
+# `brokkr test translating_a_scene -p gpui_visual_tests --timeout 180`.
+skip = ["translating_a_scene_translates_its_pixels"]
 env = { GPUI_LEAK_DETECTION = "1" }
 harness = "nextest"
 fail_fast = false
