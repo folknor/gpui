@@ -1159,6 +1159,8 @@ pub(crate) struct GlyphPaintState {
     content_mask: ContentMask<ScaledPixels>,
     resolved_font: Option<(FontId, Pixels)>,
     subpixel_rendering: bool,
+    /// See [`PreparedGlyphRun::weight_variation`].
+    weight_variation: Option<f32>,
     raw_color: Option<Hsla>,
     color: Hsla,
     dilation: u8,
@@ -1170,6 +1172,9 @@ pub(crate) struct PreparedGlyphRun {
     font_id: FontId,
     font_size: Pixels,
     subpixel_rendering: bool,
+    /// The weight a variable font's outlines are drawn at. Only set while
+    /// the app draws vector glyphs, since sprites come with it applied.
+    weight_variation: Option<f32>,
     color: Hsla,
     dilation: u8,
 }
@@ -5542,6 +5547,7 @@ impl Window {
             content_mask: self.snapped_content_mask(),
             resolved_font: None,
             subpixel_rendering: false,
+            weight_variation: None,
             raw_color: None,
             color: Hsla::default(),
             dilation: 0,
@@ -5564,6 +5570,10 @@ impl Window {
                         .recommended_rendering_mode(font_id, font_size),
                     mode @ (TextRenderingMode::Subpixel | TextRenderingMode::Grayscale) => mode,
                 } == TextRenderingMode::Subpixel;
+            state.weight_variation = match self.glyph_rendering.get() {
+                GlyphRendering::Sprites => None,
+                GlyphRendering::Vector => self.text_system.font_weight_variation(font_id),
+            };
         }
         if state.raw_color != Some(color) {
             state.raw_color = Some(color);
@@ -5575,6 +5585,7 @@ impl Window {
             font_id,
             font_size,
             subpixel_rendering: state.subpixel_rendering,
+            weight_variation: state.weight_variation,
             color: state.color,
             dilation: state.dilation,
         }
@@ -5678,7 +5689,11 @@ impl Window {
             return false;
         };
         let font_id = raster_params.font_id;
-        let Some(key) = vector_glyphs::outline_key(font_id, raster_params.glyph_id) else {
+        let Some(key) = vector_glyphs::outline_key(
+            font_id,
+            raster_params.glyph_id,
+            state.weight_variation,
+        ) else {
             return false;
         };
         let text_system = &self.text_system;
@@ -12099,16 +12114,16 @@ mod tests {
     fn vector_glyph_app() -> TestAppContext {
         use crate::{FontData, text_system::font_resolution_tests::CountingTextSystem};
         let text_system = CountingTextSystem::new(0).with_font_data(FontData {
-            data: Arc::new(IBM_PLEX),
+            data: std::sync::Arc::new(IBM_PLEX),
             index: 0,
         });
         TestAppContext::builder()
-            .with_text_system(Arc::new(text_system))
+            .with_text_system(std::sync::Arc::new(text_system))
             .build()
     }
 
-    fn ibm_plex_glyph(ch: char) -> GlyphId {
-        GlyphId(
+    fn ibm_plex_glyph(ch: char) -> crate::GlyphId {
+        crate::GlyphId(
             sluggrs::outline::char_to_glyph_id(IBM_PLEX, 0, ch)
                 .expect("IBM Plex Sans maps the character")
                 .into(),
@@ -12117,7 +12132,7 @@ mod tests {
 
     /// Paints one glyph with its baseline at (10, 20) and counts its paints.
     struct GlyphView {
-        glyph_id: GlyphId,
+        glyph_id: crate::GlyphId,
         paints: Rc<Cell<usize>>,
     }
 
@@ -12132,7 +12147,7 @@ mod tests {
                     window
                         .paint_glyph(
                             bounds.origin + point(px(10.), px(20.)),
-                            FontId(0),
+                            crate::FontId(0),
                             glyph_id,
                             px(16.),
                             crate::black(),
@@ -12221,6 +12236,53 @@ mod tests {
             })
             .unwrap();
         assert_eq!(replayed, painted.location);
+    }
+
+    #[test]
+    fn a_reused_views_glyph_follows_its_outline_when_the_atlas_moves_it() {
+        use crate::vector_glyphs::outline_key;
+
+        let mut cx = vector_glyph_app();
+        let (window, paints) = open_glyph_window(&mut cx, 'A');
+        let atlas = std::sync::Arc::new(crate::VectorGlyphAtlas::new(16 << 10));
+        cx.update_window(window.into(), |_, window, _| {
+            window.vector_glyph_atlas = Some(atlas.clone());
+        })
+        .unwrap();
+        let has_outline = |ch| {
+            let font_id = crate::FontId(0);
+            let key = outline_key(font_id, ibm_plex_glyph(ch), None).unwrap();
+            let font_data = || {
+                Some(crate::FontData {
+                    data: std::sync::Arc::new(IBM_PLEX),
+                    index: 0,
+                })
+            };
+            matches!(
+                atlas.lookup(&key, font_id, font_data),
+                crate::vector_glyphs::GlyphLookup::Vector(_)
+            )
+        };
+        let location = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, _| {
+                window.rendered_frame.scene.vector_glyphs[0].location
+            })
+            .unwrap()
+        };
+
+        // Outlines only this frame uses, which leave a gap before the 'A'.
+        atlas.start_frame();
+        assert!(('B'..='F').all(has_outline));
+        cx.update(|cx| cx.set_glyph_rendering(crate::GlyphRendering::Vector));
+        assert_eq!(redraw_glyph_window(window, &mut cx), (1, 0));
+        let painted = location(&mut cx);
+        let paint_count = paints.get();
+
+        // Running out of room makes the atlas close the gap before the next frame.
+        assert!(!('G'..='Z').chain('a'..='z').all(has_outline));
+        assert_eq!(redraw_glyph_window(window, &mut cx), (1, 0));
+        assert_eq!(paints.get(), paint_count, "the view is reused");
+        assert_ne!(location(&mut cx), painted);
     }
 
     #[test]

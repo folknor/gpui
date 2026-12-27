@@ -4,7 +4,7 @@ use crate::events::{ClickState, EventListenerHandle, WebEventListeners, is_mac_p
 use crate::ime_mirror::ImeMirror;
 use crate::platform::WebWindowLifecycle;
 use crate::viewport::WebViewport;
-use std::{cell::Cell, cell::RefCell, rc::Rc};
+use std::{cell::Cell, cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Decorations, DevicePixels, DispatchEventResult,

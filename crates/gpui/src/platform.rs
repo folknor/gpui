@@ -1872,6 +1872,12 @@ pub trait PlatformTextSystem: Send + Sync {
     fn font_data(&self, _font_id: FontId) -> Option<FontData> {
         None
     }
+    /// The position on the weight axis that `font_id` is drawn at, for consumers
+    /// that draw the outlines in [`Self::font_data`]. `None` for a face without
+    /// a weight axis, and where the platform doesn't expose the font file.
+    fn font_weight_variation(&self, _font_id: FontId) -> Option<f32> {
+        None
+    }
     /// Selects a face covering `character` in the style of `font_id`, skipping
     /// faces already tried. The result must be loadable through [`Self::font_data`].
     fn fallback_font(

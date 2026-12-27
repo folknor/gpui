@@ -138,10 +138,7 @@ impl VectorGlyphRenderer {
     }
 
     /// For the headless renderer, which hands it to its test window.
-    #[cfg(all(
-        not(target_family = "wasm"),
-        any(test, feature = "bench-support", feature = "test-support")
-    ))]
+    #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
     pub(crate) fn atlas(&self) -> &Arc<VectorGlyphAtlas> {
         &self.atlas
     }

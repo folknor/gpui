@@ -756,6 +756,7 @@ impl Primitive {
             | Primitive::Quad(_)
             | Primitive::Path(_)
             | Primitive::Underline(_)
+            | Primitive::VectorGlyph(_)
             | Primitive::PolychromeSprite(_)
             | Primitive::Surface(_)
             | Primitive::NativeView(_) => TransformationMatrix::unit(),

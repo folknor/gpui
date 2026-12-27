@@ -439,6 +439,12 @@ impl PlatformTextSystem for CosmicTextSystem {
         Some(FontData { data, index })
     }
 
+    fn font_weight_variation(&self, font_id: FontId) -> Option<f32> {
+        let state = self.0.read();
+        let loaded = state.loaded_fonts.get(font_id.0)?;
+        loaded.weight_axis.map(|_| f32::from(loaded.weight.0))
+    }
+
     fn fallback_font(
         &self,
         font_id: FontId,

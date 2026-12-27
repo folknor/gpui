@@ -197,17 +197,19 @@ fn font_key(font_id: FontId) -> FontKey {
     FontKey(font_id.0 as u64)
 }
 
-/// The atlas key of a glyph, drawn at its face's default variation. `None`
-/// for glyph ids wider than sluggrs stores, which go to the sprite atlas.
-pub(crate) fn outline_key(font_id: FontId, glyph_id: GlyphId) -> Option<OutlineKey> {
-    // GPUI's text systems draw variable fonts at their default instance, so
-    // the outline matches the sprite without variation coordinates.
-    OutlineKey::new(
-        font_key(font_id),
-        glyph_id.0,
-        VariationKey::default(),
-        false,
-    )
+/// The atlas key of a glyph, drawn at `weight` on its face's weight axis if
+/// it has one, and at the defaults of its other axes. `None` for glyph ids
+/// wider than sluggrs stores, which go to the sprite atlas.
+pub(crate) fn outline_key(
+    font_id: FontId,
+    glyph_id: GlyphId,
+    weight: Option<f32>,
+) -> Option<OutlineKey> {
+    let variations = match weight {
+        Some(weight) => VariationKey::new(&[("wght".parse().ok()?, weight)]).ok()?,
+        None => VariationKey::default(),
+    };
+    OutlineKey::new(font_key(font_id), glyph_id.0, variations, false)
 }
 
 #[cfg(test)]
@@ -230,7 +232,7 @@ mod tests {
     }
 
     fn key(glyph_id: GlyphId) -> OutlineKey {
-        outline_key(FontId(0), glyph_id).unwrap()
+        outline_key(FontId(0), glyph_id, None).unwrap()
     }
 
     #[test]
@@ -260,7 +262,7 @@ mod tests {
         let atlas = VectorGlyphAtlas::new(64 << 20);
         atlas.start_frame();
         let GlyphLookup::Vector(outline) = atlas.lookup(
-            &outline_key(FontId(0), glyph_id).unwrap(),
+            &outline_key(FontId(0), glyph_id, None).unwrap(),
             FontId(0),
             color_font,
         ) else {
@@ -268,7 +270,7 @@ mod tests {
         };
         assert!(outline.location.cmd_texels > 0);
 
-        let mono_key = outline_key(FontId(1), glyph('A')).unwrap();
+        let mono_key = outline_key(FontId(1), glyph('A'), None).unwrap();
         let GlyphLookup::Vector(mono) = atlas.lookup(&mono_key, FontId(1), ibm_plex) else {
             panic!("'A' has an outline");
         };
@@ -291,7 +293,7 @@ mod tests {
         };
         for _ in 0..2 {
             assert!(matches!(
-                atlas.lookup(&outline_key(FontId(1), glyph('A')).unwrap(), FontId(1), unavailable),
+                atlas.lookup(&outline_key(FontId(1), glyph('A'), None).unwrap(), FontId(1), unavailable),
                 GlyphLookup::Raster
             ));
         }
@@ -300,8 +302,8 @@ mod tests {
 
     #[test]
     fn glyph_ids_wider_than_sixteen_bits_have_no_outline_key() {
-        assert!(outline_key(FontId(0), GlyphId(u32::from(u16::MAX))).is_some());
-        assert!(outline_key(FontId(0), GlyphId(u32::from(u16::MAX) + 1)).is_none());
+        assert!(outline_key(FontId(0), GlyphId(u32::from(u16::MAX)), None).is_some());
+        assert!(outline_key(FontId(0), GlyphId(u32::from(u16::MAX) + 1), None).is_none());
     }
 
     #[test]

@@ -26,12 +26,10 @@ Consider adding a key-bound Sprites/Vector toggle to
 
 ### Known gaps
 
-- [ ] Web: the wasm build is uncompiled since these changes, and web text
-      stays on sprites, because the Canvas text system has no `font_data`.
+- [ ] Web: the wasm build type-checks (`brokkr clippy --sweep wasm`) but
+      hasn't been linked or run since these changes, and web text stays on
+      sprites, because the Canvas text system has no `font_data`.
 - [ ] Emoji painted through `paint_emoji` stay sprites.
-- [ ] No window-level test notices a missing per-frame lookup
-      (`Window::lower_vector_glyphs`), since nothing in a test moves the
-      atlas between frames. Only scene-level tests cover it.
 - [ ] After device recovery onto an adapter that can't draw vector glyphs,
       the window keeps painting them and they go missing (logged once).
 - [ ] `font_data` is implemented only for cosmic-text. Metal and DirectX keep
@@ -39,12 +37,6 @@ Consider adding a key-bound Sprites/Vector toggle to
 
 ## Upstream
 
-- [ ] The fork is based on v0.3.0, which doesn't contain upstream `main`.
-      When rebasing onto a newer release, `FontData` and
-      `PlatformTextSystem::font_data` were ported from upstream #571 with the
-      same signature. Drop the port in favor of upstream's and keep only the
-      cosmic-text implementation if upstream's differs.
 - [ ] `brokkr.toml` builds with the host's nightly (`disable_toolchain`)
       because the pinned stable toolchain rejects the user-wide `-Zthreads`
-      rustflag. It also allows two nightly cargo lints on upstream's root
-      manifest.
+      rustflag.
