@@ -5335,7 +5335,7 @@ dependencies = [
 [[package]]
 name = "sluggrs"
 version = "0.1.0"
-source = "git+https://github.com/folknor/sluggrs?rev=128111c5b1fcd1626bcf62f589a4a10a1a5250bb#128111c5b1fcd1626bcf62f589a4a10a1a5250bb"
+source = "git+https://github.com/folknor/sluggrs?rev=013db5f458c719401e1be08489b00dad192ad13d#013db5f458c719401e1be08489b00dad192ad13d"
 dependencies = [
  "bytemuck",
  "hotpath",

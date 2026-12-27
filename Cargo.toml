@@ -58,7 +58,7 @@ wasm_thread = { git = "https://github.com/zed-industries/wasm_thread", rev = "0c
 
 # Vector glyph core. Pinned here, not only in Cargo.lock, so that applications
 # depending on this fork build the same commit.
-sluggrs = { git = "https://github.com/folknor/sluggrs", rev = "128111c5b1fcd1626bcf62f589a4a10a1a5250bb" }
+sluggrs = { git = "https://github.com/folknor/sluggrs", rev = "013db5f458c719401e1be08489b00dad192ad13d" }
 
 accesskit = { version = "0.25.2", features = ["enumn"] }
 accesskit_macos = "0.27.3"
