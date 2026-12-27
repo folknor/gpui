@@ -68,7 +68,7 @@ bytemuck.workspace = true
 futures.workspace = true
 gpui.workspace = true
 gpui_util.workspace = true
-gpui_renderer_wgpu = { workspace = true, optional = true, features = ["font-kit"] }
+gpui_renderer_wgpu = { workspace = true, optional = true }
 http_client.workspace = true
 libc.workspace = true
 log.workspace = true
