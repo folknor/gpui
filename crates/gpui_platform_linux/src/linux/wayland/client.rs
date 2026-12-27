@@ -80,8 +80,6 @@ use wayland_protocols::{
 };
 use wayland_protocols_plasma::blur::client::{org_kde_kwin_blur, org_kde_kwin_blur_manager};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
-use xkbcommon::xkb::ffi::XKB_KEYMAP_FORMAT_TEXT_V1;
-use xkbcommon::xkb::{self, KEYMAP_COMPILE_NO_FLAGS, Keycode};
 
 use super::{
     display::{WaylandDisplay, refresh_interval_from_millihertz},
@@ -102,6 +100,7 @@ use crate::linux::{
         window::WaylandWindow,
     },
     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
+    xkb::{self, Keycode},
 };
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, CursorStyle, DevicePixels, ExternalDragPayload,
@@ -392,7 +391,7 @@ pub(crate) struct WaylandClientState {
     output_globals: FxHashMap<u32, ObjectId>,
     keyboard_layout: LinuxKeyboardLayout,
     keymap: WaylandKeymap,
-    compose_state: Option<xkb::compose::State>,
+    compose_state: Option<xkb::ComposeState>,
     drag: DragState,
     external_drag: Option<ExternalDrag>,
     click: ClickState,
@@ -580,7 +579,7 @@ impl WaylandKeymap {
         format: WEnum<wl_keyboard::KeymapFormat>,
         fd: OwnedFd,
         size: u32,
-    ) -> anyhow::Result<Option<xkb::compose::State>> {
+    ) -> anyhow::Result<Option<xkb::ComposeState>> {
         self.state = None;
         anyhow::ensure!(
             format == WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
@@ -853,7 +852,7 @@ impl WaylandClientStatePtr {
         let client = self.get_client();
         let mut state = client.borrow_mut();
         let changed = if let Some(keymap_state) = &state.keymap.state {
-            let layout_idx = keymap_state.serialize_layout(xkbcommon::xkb::STATE_LAYOUT_EFFECTIVE);
+            let layout_idx = keymap_state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
             let keymap = keymap_state.get_keymap();
             let layout_name = keymap.layout_get_name(layout_idx);
             let changed = layout_name != state.keyboard_layout.name();
@@ -2282,7 +2281,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                         if let Some(mut compose) = state.compose_state.take() {
                             compose.feed(keysym);
                             match compose.status() {
-                                xkb::Status::Composing => {
+                                xkb::ComposeStatus::Composing => {
                                     keystroke.key_char = None;
                                     state.pre_edit_text =
                                         compose.utf8().or(keystroke_underlying_dead_key(keysym));
@@ -2294,14 +2293,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                     state = client.borrow_mut();
                                 }
 
-                                xkb::Status::Composed => {
+                                xkb::ComposeStatus::Composed => {
                                     state.pre_edit_text.take();
                                     keystroke.key_char = compose.utf8();
                                     if let Some(keysym) = compose.keysym() {
                                         keystroke.key = xkb::keysym_get_name(keysym);
                                     }
                                 }
-                                xkb::Status::Cancelled => {
+                                xkb::ComposeStatus::Cancelled => {
                                     let pre_edit = state.pre_edit_text.take();
                                     let new_pre_edit = keystroke_underlying_dead_key(keysym);
                                     state.pre_edit_text = new_pre_edit.clone();
@@ -2316,7 +2315,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                     compose.feed(keysym);
                                     state = client.borrow_mut();
                                 }
-                                _ => {}
+                                xkb::ComposeStatus::Nothing => {}
                             }
                             state.compose_state = Some(compose);
                         }
@@ -2407,24 +2406,7 @@ fn keymap_from_fd(context: &xkb::Context, fd: OwnedFd, size: usize) -> anyhow::R
         .split(|byte| *byte == 0)
         .next()
         .unwrap_or_default();
-    // SAFETY: The context is valid, and libxkbcommon reads only `keymap_text.len()` bytes of
-    // `keymap_text`, which outlives the call.
-    let keymap = unsafe {
-        xkb::ffi::xkb_keymap_new_from_buffer(
-            context.get_raw_ptr(),
-            keymap_text.as_ptr().cast(),
-            keymap_text.len(),
-            XKB_KEYMAP_FORMAT_TEXT_V1,
-            KEYMAP_COMPILE_NO_FLAGS,
-        )
-    };
-    anyhow::ensure!(
-        !keymap.is_null(),
-        "libxkbcommon could not compile the keymap"
-    );
-    // SAFETY: The keymap is non-null, and `Keymap` takes over the one reference that
-    // `xkb_keymap_new_from_buffer` returned.
-    Ok(unsafe { xkb::Keymap::from_raw_ptr(keymap) })
+    xkb::Keymap::new_from_buffer(context, keymap_text)
 }
 
 impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
@@ -3510,14 +3492,9 @@ mod tests {
     #[test]
     fn reads_keymap_up_to_its_nul_terminator() {
         let context = new_xkb_context().expect("xkb context");
-        let expected = xkb::Keymap::new_from_string(
-            &context,
-            TEST_KEYMAP.to_owned(),
-            xkb::KEYMAP_FORMAT_TEXT_V1,
-            KEYMAP_COMPILE_NO_FLAGS,
-        )
-        .expect("test keymap")
-        .get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
+        let expected = xkb::Keymap::new_from_buffer(&context, TEST_KEYMAP.as_bytes())
+            .expect("test keymap")
+            .get_as_string();
 
         for trailing_nul_bytes in [0, 1, 3] {
             let mut contents = TEST_KEYMAP.as_bytes().to_vec();
@@ -3525,7 +3502,7 @@ mod tests {
             let keymap = keymap_from_fd(&context, keymap_file(&contents), contents.len())
                 .unwrap_or_else(|error| panic!("{trailing_nul_bytes} NUL bytes: {error:#}"));
             assert_eq!(
-                keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1),
+                keymap.get_as_string(),
                 expected,
                 "{trailing_nul_bytes} NUL bytes"
             );
