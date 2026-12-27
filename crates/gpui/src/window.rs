@@ -3191,6 +3191,32 @@ impl Window {
         self.platform_window.insets()
     }
 
+    /// Takes a picture of the window as it looks now, pending changes included.
+    /// Works while the window is hidden and the compositor asks for no frames.
+    ///
+    /// This draws the window and starts rendering it offscreen. The returned
+    /// closure waits for the GPU and copies the pixels, so run it off the main
+    /// thread. The window's own next frame is presented as usual.
+    ///
+    /// X11 and Wayland windows support this. Other platforms return an error,
+    /// and so does a window that is recovering from a lost GPU device.
+    pub fn readback(&mut self, cx: &mut App) -> anyhow::Result<crate::FrameReadback> {
+        anyhow::ensure!(
+            !draw_in_progress(),
+            "can't take a picture of a window while it draws"
+        );
+        // The last scene and reused views may refer to atlas tiles and glyph
+        // outlines lost with a GPU device, which would be missing from the
+        // picture. Painting everything again puts them back.
+        self.refresh();
+        self.draw(cx).clear(cx);
+        self.advance_scene_animations(cx);
+        // The draw consumed the window's dirty state without presenting it.
+        self.platform_window.schedule_frame();
+        self.invalidator.wake_platform();
+        self.platform_window.readback(&self.rendered_frame.scene)
+    }
+
     /// Renders the current frame's scene to a texture and returns the pixel data as a BGRA image.
     /// This does not present the frame to screen - useful for visual testing where we want
     /// to capture what would be rendered without displaying it or requiring the window to be visible.

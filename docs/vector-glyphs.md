@@ -142,7 +142,9 @@ treatment.
 
 If a scene is presented after device recovery before the window draws again,
 the atlas has no GPU copy yet. The renderer skips the vector glyphs and asks
-for a redraw, which uploads the atlas.
+for a redraw, which uploads the atlas. An offscreen readback of such a scene
+fails instead. `Window::readback` draws the window first, without reusing
+views, so its picture has the text again.
 
 ## Tests
 
@@ -151,7 +153,8 @@ for a redraw, which uploads the atlas.
   (painting, reused views, outlines the atlas moves, switching).
 - `gpui_renderer_wgpu`: an app drawing text through the headless renderer,
   compared with sprites (ink box and amount), and clipped red text (no paint
-  past the clip, every pixel a tint of red), and a variable font's weight.
+  past the clip, every pixel a tint of red), a variable font's weight, and
+  readbacks after device recovery.
 
 ## Dependency
 
