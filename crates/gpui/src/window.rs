@@ -3209,7 +3209,7 @@ impl Window {
         // outlines lost with a GPU device, which would be missing from the
         // picture. Painting everything again puts them back.
         self.refresh();
-        self.draw(cx).clear(cx);
+        self.draw(cx);
         self.advance_scene_animations(cx);
         // The draw consumed the window's dirty state without presenting it.
         self.platform_window.schedule_frame();
@@ -8062,7 +8062,7 @@ impl Window {
         // Cached views aren't reused in a frame with accessibility active, so
         // this visits every element.
         self.a11y.begin_inspection();
-        self.draw(cx).clear(cx);
+        self.draw(cx);
         let painted: Vec<_> = self
             .a11y
             .end_inspection()
@@ -12334,7 +12334,7 @@ mod tests {
             .update(cx, |_, _, cx| cx.notify())
             .expect("notify root");
         cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scene = &window.rendered_frame.scene;
             (scene.vector_glyphs.len(), scene.monochrome_sprites.len())
         })

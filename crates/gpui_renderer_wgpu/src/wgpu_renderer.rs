@@ -3340,7 +3340,7 @@ mod tests {
             },
         )?;
         let vector_glyphs = cx.update_window(window, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.rendered_scene().vector_glyphs.len()
         })?;
         Ok((cx.capture_screenshot(window)?, vector_glyphs))
@@ -3451,7 +3451,7 @@ mod tests {
                         text.text = "";
                         cx.notify();
                     });
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             })?;
             assert!(ink_bounds(&cx.capture_screenshot(window)?).is_none());
 
