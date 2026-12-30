@@ -11,8 +11,8 @@ use std::{
 
 use gpui::{
     AbsoluteLength, App, Context, DefiniteLength, ElementId, Global, GlyphRendering, Hsla, Menu,
-    SharedString, TextStyle, TitlebarOptions, Window, WindowBounds, WindowOptions, bounds, colors::DefaultColors,
-    div, point, prelude::*, px, relative, rgb, size,
+    SharedString, TextStyle, TitlebarOptions, Window, WindowBounds, WindowOptions, bounds,
+    colors::DefaultColors, div, point, prelude::*, px, relative, rgb, size,
 };
 use gpui_platform::application;
 use std::iter;

@@ -228,7 +228,11 @@ mod tests {
     }
 
     fn glyph(ch: char) -> GlyphId {
-        GlyphId(sluggrs::outline::char_to_glyph_id(IBM_PLEX, 0, ch).unwrap().into())
+        GlyphId(
+            sluggrs::outline::char_to_glyph_id(IBM_PLEX, 0, ch)
+                .unwrap()
+                .into(),
+        )
     }
 
     fn key(glyph_id: GlyphId) -> OutlineKey {
@@ -257,8 +261,11 @@ mod tests {
                 index: 0,
             })
         };
-        let glyph_id =
-            GlyphId(sluggrs::outline::char_to_glyph_id(COLOR_FONT, 0, 'A').unwrap().into());
+        let glyph_id = GlyphId(
+            sluggrs::outline::char_to_glyph_id(COLOR_FONT, 0, 'A')
+                .unwrap()
+                .into(),
+        );
         let atlas = VectorGlyphAtlas::new(64 << 20);
         atlas.start_frame();
         let GlyphLookup::Vector(outline) = atlas.lookup(
@@ -293,7 +300,11 @@ mod tests {
         };
         for _ in 0..2 {
             assert!(matches!(
-                atlas.lookup(&outline_key(FontId(1), glyph('A'), None).unwrap(), FontId(1), unavailable),
+                atlas.lookup(
+                    &outline_key(FontId(1), glyph('A'), None).unwrap(),
+                    FontId(1),
+                    unavailable
+                ),
                 GlyphLookup::Raster
             ));
         }

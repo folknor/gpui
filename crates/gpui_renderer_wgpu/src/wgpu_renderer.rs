@@ -1206,7 +1206,9 @@ impl WgpuRenderer {
         scene: &Scene,
         background: gpui::WindowBackgroundAppearance,
     ) -> Result<gpui::FrameReadback> {
-        Ok(self.start_readback(scene, background)?.into_frame_readback())
+        Ok(self
+            .start_readback(scene, background)?
+            .into_frame_readback())
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -3311,9 +3313,8 @@ mod tests {
             .with_renderer_factory(move || renderer().map(Some))
             .build();
         cx.update(|cx| cx.set_glyph_rendering(glyph_rendering));
-        let window = cx.open_headless_window(gpui::size(px(120.), px(48.)), |_, cx| {
-            cx.new(|_| text)
-        })?;
+        let window =
+            cx.open_headless_window(gpui::size(px(120.), px(48.)), |_, cx| cx.new(|_| text))?;
         Ok((cx, window.into()))
     }
 
@@ -3430,8 +3431,8 @@ mod tests {
 
     #[cfg(all(target_os = "linux", feature = "test-support"))]
     #[test]
-    fn a_readback_finishes_on_another_thread_and_leaves_the_window_as_it_was()
-    -> anyhow::Result<()> {
+    fn a_readback_finishes_on_another_thread_and_leaves_the_window_as_it_was() -> anyhow::Result<()>
+    {
         use gpui::AppContext as _;
 
         for glyph_rendering in [gpui::GlyphRendering::Sprites, gpui::GlyphRendering::Vector] {
@@ -3562,10 +3563,20 @@ mod tests {
     #[cfg(all(target_os = "linux", feature = "test-support"))]
     #[test]
     fn vector_glyphs_draw_the_text_sprites_draw() -> anyhow::Result<()> {
-        let (sprites, sprite_vectors) =
-            render_text(gpui::GlyphRendering::Sprites, "Slug", plex(), gpui::black(), 120.)?;
-        let (vectors, vector_count) =
-            render_text(gpui::GlyphRendering::Vector, "Slug", plex(), gpui::black(), 120.)?;
+        let (sprites, sprite_vectors) = render_text(
+            gpui::GlyphRendering::Sprites,
+            "Slug",
+            plex(),
+            gpui::black(),
+            120.,
+        )?;
+        let (vectors, vector_count) = render_text(
+            gpui::GlyphRendering::Vector,
+            "Slug",
+            plex(),
+            gpui::black(),
+            120.,
+        )?;
         assert_eq!(sprite_vectors, 0);
         assert_eq!(vector_count, "Slug".len());
 
@@ -3580,7 +3591,8 @@ mod tests {
 
         // Hinting and coverage differ, but the same strokes cover about the
         // same area.
-        let total_ink = |image: &gpui::BgraImage| image.pixels().iter().map(ink).sum::<u32>() as f32;
+        let total_ink =
+            |image: &gpui::BgraImage| image.pixels().iter().map(ink).sum::<u32>() as f32;
         let ratio = total_ink(&vectors) / total_ink(&sprites);
         assert!(
             (0.8..1.25).contains(&ratio),
@@ -3606,7 +3618,10 @@ mod tests {
         use gpui::{FontWeight, GlyphRendering::*};
         let normal = ink_width(Sprites, FontWeight::NORMAL)?;
         let bold = ink_width(Sprites, FontWeight::BOLD)?;
-        assert!(bold > normal + 2, "the test font's stem grows with its weight");
+        assert!(
+            bold > normal + 2,
+            "the test font's stem grows with its weight"
+        );
         for (weight, sprite_width) in [(FontWeight::NORMAL, normal), (FontWeight::BOLD, bold)] {
             let vector_width = ink_width(Vector, weight)?;
             assert!(
@@ -3621,8 +3636,13 @@ mod tests {
     #[test]
     fn vector_glyphs_are_clipped_and_take_the_text_color() -> anyhow::Result<()> {
         // 10 logical pixels cuts through the middle of the "S".
-        let (image, vector_count) = 
-            render_text(gpui::GlyphRendering::Vector, "Slug", plex(), gpui::red(), 10.)?;
+        let (image, vector_count) = render_text(
+            gpui::GlyphRendering::Vector,
+            "Slug",
+            plex(),
+            gpui::red(),
+            10.,
+        )?;
         assert!(vector_count > 0);
         let clip_right = 2 * 10;
         let [_, _, right, _] = ink_bounds(&image).expect("the clipped text is drawn");

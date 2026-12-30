@@ -1665,7 +1665,11 @@ mod tests {
         scene.lower_vector_glyphs(|_| LoweredGlyph::Sprite(monochrome_sprite(0.)));
         assert_eq!(
             batch_labels(&mut scene),
-            ["quads (1)", "monochrome sprites (1) on atlas 0", "quads (1)"]
+            [
+                "quads (1)",
+                "monochrome sprites (1) on atlas 0",
+                "quads (1)"
+            ]
         );
 
         let mut scene = paint();
