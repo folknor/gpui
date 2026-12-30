@@ -85,6 +85,9 @@ pub(super) struct TestWindowState {
     minimize_count: usize,
     window_move_count: usize,
     window_menu_position: Option<Point<Pixels>>,
+    client_inset: Option<Pixels>,
+    min_size: Option<Size<Pixels>>,
+    input_region: Option<Vec<Bounds<Pixels>>>,
     scale_factor: f32,
     appearance: WindowAppearance,
     decorations: Decorations,
@@ -228,6 +231,9 @@ impl TestWindow {
             minimize_count: 0,
             window_move_count: 0,
             window_menu_position: None,
+            client_inset: None,
+            min_size: params.window_min_size,
+            input_region: None,
             // Preserve the test platform's historical 2x default.
             scale_factor: 2.0,
             appearance: WindowAppearance::Light,
@@ -817,6 +823,18 @@ impl PlatformWindow for TestWindow {
 
     fn show_window_menu(&self, position: Point<Pixels>) {
         self.0.lock().window_menu_position = Some(position);
+    }
+
+    fn set_client_inset(&self, inset: Pixels) {
+        self.0.lock().client_inset = Some(inset);
+    }
+
+    fn set_min_size(&self, size: Size<Pixels>) {
+        self.0.lock().min_size = Some(size);
+    }
+
+    fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {
+        self.0.lock().input_region = region.map(<[_]>::to_vec);
     }
 
     fn start_window_move(&self) {

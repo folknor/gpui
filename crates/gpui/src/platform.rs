@@ -1569,6 +1569,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
     fn set_client_inset(&self, _inset: Pixels) {}
+    /// Replaces [`WindowParams::window_min_size`] after a zoom change.
+    fn set_min_size(&self, _size: Size<Pixels>) {}
     fn set_app_id(&mut self, _app_id: &str) {}
     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
 
@@ -1728,11 +1730,7 @@ pub trait PlatformHeadlessRenderer {
 
     /// Render a scene like [`PlatformWindow::readback`] does. By default, this
     /// has already waited for the GPU when it returns.
-    fn readback_scene(
-        &mut self,
-        scene: &Scene,
-        size: Size<DevicePixels>,
-    ) -> Result<FrameReadback> {
+    fn readback_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> Result<FrameReadback> {
         let image = self.render_scene_to_image(scene, size)?;
         Ok(Box::new(move || Ok(image.into_rgba())))
     }
@@ -2627,7 +2625,10 @@ impl PlatformInputHandler {
 
     pub fn bounds_for_range(&mut self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
         self.cx
-            .update(|window, cx| self.handler.bounds_for_range(range_utf16, window, cx))
+            .update(|window, cx| {
+                let bounds = self.handler.bounds_for_range(range_utf16, window, cx)?;
+                Some(window.bounds_to_platform(bounds))
+            })
             .ok()
             .flatten()
     }
@@ -2637,6 +2638,9 @@ impl PlatformInputHandler {
             .update(|window, cx| {
                 self.handler
                     .selection_bounds_for_range(range_utf16, window, cx)
+                    .into_iter()
+                    .map(|bounds| window.bounds_to_platform(bounds))
+                    .collect()
             })
             .unwrap_or_default()
     }
@@ -2710,7 +2714,10 @@ impl PlatformInputHandler {
     #[allow(unused)]
     pub fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize> {
         self.cx
-            .update(|window, cx| self.handler.character_index_for_point(point, window, cx))
+            .update(|window, cx| {
+                let point = window.point_from_platform(point);
+                self.handler.character_index_for_point(point, window, cx)
+            })
             .ok()
             .flatten()
     }
@@ -2728,7 +2735,10 @@ impl PlatformInputHandler {
     /// See [`InputHandler::element_bounds`].
     pub fn element_bounds(&mut self) -> Option<Bounds<Pixels>> {
         self.cx
-            .update(|window, cx| self.handler.element_bounds(window, cx))
+            .update(|window, cx| {
+                let bounds = self.handler.element_bounds(window, cx)?;
+                Some(window.bounds_to_platform(bounds))
+            })
             .ok()
             .flatten()
     }
@@ -3181,6 +3191,12 @@ pub struct WindowOptions {
     /// Window minimum size
     pub window_min_size: Option<Size<Pixels>>,
 
+    /// The window's initial zoom, 1.0 by default. The bounds and sizes in these options are
+    /// in zoomed pixels, as [`Window::bounds`](crate::Window::bounds) reports them, so the
+    /// window covers `zoom` times as much of the screen. See
+    /// [`Window::set_zoom`](crate::Window::set_zoom).
+    pub zoom: f32,
+
     /// Whether to use client or server-side decorations on X11 and Wayland.
     /// The platform may ignore requests it cannot satisfy.
     pub window_decorations: Option<WindowDecorations>,
@@ -3328,6 +3344,7 @@ impl Default for WindowOptions {
             icon: None,
             app_id: None,
             window_min_size: None,
+            zoom: 1.,
             window_decorations: None,
             tabbing_identifier: None,
             use_display_p3: false,

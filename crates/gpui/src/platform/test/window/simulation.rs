@@ -7,8 +7,8 @@ use crate::{
 };
 #[cfg(test)]
 use crate::{
-    KeyDownEvent, NativeViewId, TextInputConfiguration, TextInputStateChange, WindowAppearance,
-    WindowControlArea, WindowInsets,
+    KeyDownEvent, NativeViewId, Size, TextInputConfiguration, TextInputStateChange,
+    WindowAppearance, WindowControlArea, WindowInsets,
 };
 use std::{path::PathBuf, rc::Rc};
 
@@ -241,6 +241,18 @@ impl TestWindow {
 
 #[cfg(test)]
 impl TestWindow {
+    pub(crate) fn client_inset(&self) -> Option<Pixels> {
+        self.0.lock().client_inset
+    }
+
+    pub(crate) fn min_size(&self) -> Option<Size<Pixels>> {
+        self.0.lock().min_size
+    }
+
+    pub(crate) fn input_region(&self) -> Option<Vec<Bounds<Pixels>>> {
+        self.0.lock().input_region.clone()
+    }
+
     pub(crate) fn simulate_close(&self) {
         let callback = self.0.lock().close_callback.take();
         if let Some(callback) = callback {

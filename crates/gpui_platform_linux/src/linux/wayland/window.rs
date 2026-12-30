@@ -2280,6 +2280,13 @@ impl PlatformWindow for WaylandWindow {
         self.borrow().window_controls
     }
 
+    fn set_min_size(&self, size: Size<Pixels>) {
+        // Takes effect with the next frame's commit.
+        if let Some(toplevel) = self.borrow().surface_state.toplevel() {
+            toplevel.set_min_size(f32::from(size.width) as i32, f32::from(size.height) as i32);
+        }
+    }
+
     fn set_client_inset(&self, inset: Pixels) {
         let mut state = self.borrow_mut();
         if Some(inset) != state.client_inset {

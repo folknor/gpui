@@ -99,6 +99,17 @@ fn query_render_extent(
     })
 }
 
+fn size_hints(
+    min_size: Option<Size<Pixels>>,
+    scale_factor: f32,
+    max_texture_size: u32,
+) -> WmSizeHints {
+    let mut size_hints = WmSizeHints::new();
+    size_hints.min_size = min_size.map(|size| min_size_hint(size, scale_factor));
+    size_hints.max_size = Some((max_texture_size as i32, max_texture_size as i32));
+    size_hints
+}
+
 // WM_NORMAL_HINTS are in device pixels, while `window_min_size` is logical.
 fn min_size_hint(min_size: Size<Pixels>, scale_factor: f32) -> (i32, i32) {
     let min_size = min_size.to_device_pixels(scale_factor);
@@ -816,11 +827,7 @@ impl X11WindowState {
             // Set max window size hints based on the GPU's maximum texture dimension.
             // This prevents the window from being resized larger than what the GPU can render.
             let max_texture_size = renderer.max_texture_size();
-            let mut size_hints = WmSizeHints::new();
-            if let Some(size) = params.window_min_size {
-                size_hints.min_size = Some(min_size_hint(size, scale_factor));
-            }
-            size_hints.max_size = Some((max_texture_size as i32, max_texture_size as i32));
+            let size_hints = size_hints(params.window_min_size, scale_factor, max_texture_size);
             check_reply(
                 || {
                     format!(
@@ -2073,6 +2080,20 @@ impl PlatformWindow for X11Window {
             }
         };
         check_reply(|| "X11 setting the window input shape failed", request).log_err();
+    }
+
+    fn set_min_size(&self, size: Size<Pixels>) {
+        let state = self.0.state.borrow();
+        let Some(renderer) = state.renderer.as_ref() else {
+            return;
+        };
+        // The property is replaced as a whole, so the maximum must be set again.
+        let size_hints = size_hints(Some(size), state.scale_factor, renderer.max_texture_size());
+        check_reply(
+            || "X11 change of WM_SIZE_HINTS failed.",
+            size_hints.set_normal_hints(self.0.xcb.as_ref(), self.0.x_window),
+        )
+        .log_err();
     }
 
     fn set_client_inset(&self, inset: Pixels) {
